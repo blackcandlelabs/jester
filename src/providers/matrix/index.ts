@@ -314,7 +314,7 @@ export function createMatrixTransport(options: {
         body: '* ' + text,
         'm.new_content': { msgtype: 'm.text', body: text },
         'm.relates_to': { rel_type: 'm.replace', event_id: input.messageId },
-      });
+      }, input.signal);
     },
     async close() {
       closed = true;

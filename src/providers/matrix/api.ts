@@ -170,11 +170,17 @@ export function createMatrixApi(options: {
         signal,
       )) as { chunk?: MatrixSyncEvent[]; end?: string };
     },
-    async send(roomId: string, type: string, content: Record<string, unknown>) {
+    async send(
+      roomId: string,
+      type: string,
+      content: Record<string, unknown>,
+      signal?: AbortSignal,
+    ) {
       const answer = (await call(
         'PUT',
         rooms + encodeURIComponent(roomId) + '/send/' + encodeURIComponent(type) + '/' + txn(),
         content,
+        signal,
       )) as { event_id?: unknown };
       if (typeof answer.event_id !== 'string')
         throw new MessagingConnectionError('The Matrix homeserver did not return an event id.');
