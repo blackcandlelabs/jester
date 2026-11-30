@@ -231,3 +231,30 @@ test('nested reply relations drive both targeting and quote stripping', () => {
   const annotation = matrixRelation({ 'm.relates_to': { rel_type: 'm.annotation', event_id: '$4', key: 'ok' } });
   assert.equal(annotation?.eventId, '$4');
 });
+
+test('a stored reaction is redacted when it is cleared', async () => {
+  const calls: { method: string; url: string }[] = [];
+  const request = async (input: string | URL | Request, init?: RequestInit) => {
+    calls.push({ method: init?.method ?? 'GET', url: String(input) });
+    return Response.json({ event_id: '$reaction' });
+  };
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor: memoryCursor('batch-1'),
+    request: request as typeof fetch,
+  });
+  assert.equal(
+    await transport.react?.({ channelId: 'matrix', accountId: user, threadId: room, messageId: '$m', reaction: 'ok' }),
+    'sent',
+  );
+  assert.equal(
+    await transport.react?.({ channelId: 'matrix', accountId: user, threadId: room, messageId: '$m', reaction: null }),
+    'sent',
+  );
+  await transport.close?.();
+  const redact = calls.find((call) => call.url.includes('/redact/'));
+  assert.ok(redact?.url.includes(encodeURIComponent('$reaction')));
+});

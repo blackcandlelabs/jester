@@ -69,7 +69,7 @@ export function createMatrixTransport(options: {
   });
   const rooms = options.rooms.filter((room) => matrixRoomId(room));
   const allowed = new Set(rooms);
-  const reactions = new Map<string, string>();
+  const reactions = new Map<string, Map<string, string>>();
   const pending: Array<{ nextBatch: string; events: Array<{ roomId: string; event: MatrixSyncEvent }> }> = [];
   let fetched: Promise<void> | undefined;
   let fetchFailure: MessagingConnectionError | undefined;
@@ -239,15 +239,16 @@ export function createMatrixTransport(options: {
       return { id };
     },
     async react(input) {
-      const key = input.messageId + ':' + (input.reaction ?? '');
       if (input.reaction === null) {
-        const sent = reactions.get(key);
-        if (!sent) return 'unsupported';
-        await api.redact(input.threadId, sent);
-        reactions.delete(key);
+        const sent = reactions.get(input.messageId);
+        if (!sent?.size) return 'unsupported';
+        for (const eventId of sent.values()) await api.redact(input.threadId, eventId);
+        reactions.delete(input.messageId);
         return 'sent';
       }
-      reactions.set(key, await api.react(input.threadId, input.messageId, input.reaction));
+      const sent = reactions.get(input.messageId) ?? new Map<string, string>();
+      sent.set(input.reaction, await api.react(input.threadId, input.messageId, input.reaction));
+      reactions.set(input.messageId, sent);
       return 'sent';
     },
     async presence(input) {
