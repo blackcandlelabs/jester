@@ -79,6 +79,14 @@ import { agentModels, defaultEffort, defaultModel } from '../shared/model-defaul
 import { createChatSdkTransport } from '../providers/chat-sdk/index.ts';
 import { createWhatsAppLinkedTransport } from '../providers/chat-sdk/whatsapp.ts';
 import { combineMessagingTransports } from '../providers/chat-sdk/combined.ts';
+import { createMatrixCursor, createMatrixTransport } from '../providers/matrix/index.ts';
+
+function roomList(value: string | undefined) {
+  return (value ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
 import { createChatSdkSetupVerifier } from '../providers/chat-sdk/settings.ts';
 import { createContainerBrowserComputer } from '../providers/container-browser/index.ts';
 import { createComposioProvider } from '../providers/composio/integrations.ts';
@@ -692,21 +700,38 @@ export function createDefaultAdapters(
           (environment.WHATSAPP_ENABLED === 'true' && environment.WHATSAPP_ACCESS_TOKEN
             ? 'cloud'
             : configured.WHATSAPP_MODE);
+        const matrix =
+          configured.MATRIX_ENABLED === 'true' &&
+          configured.MATRIX_HOMESERVER_URL &&
+          configured.MATRIX_ACCESS_TOKEN
+            ? createMatrixTransport({
+                homeserver: configured.MATRIX_HOMESERVER_URL,
+                accessToken: configured.MATRIX_ACCESS_TOKEN,
+                userId: configured.MATRIX_USER_ID ?? '',
+                rooms: roomList(configured.MATRIX_ROOM_IDS),
+                allowedSenderIds: roomList(configured.MATRIX_ALLOWED_USER_IDS),
+                cursor: createMatrixCursor(pool, ownerId, configured.MATRIX_USER_ID ?? 'matrix'),
+              })
+            : undefined;
+        const finish = (base: MessagingTransport) =>
+          matrix ? combineMessagingTransports(base, matrix) : base;
         if (
           configured.WHATSAPP_ENABLED !== 'true' ||
           configured.WHATSAPP_POLICY_CONFIRMED !== 'true' ||
           !['linked', 'bot', 'self-chat'].includes(mode ?? '')
         )
-          return createChatSdkTransport(pool, configured);
-        return combineMessagingTransports(
-          createChatSdkTransport(pool, { ...configured, WHATSAPP_ENABLED: 'false' }),
-          createWhatsAppLinkedTransport({
-            allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
-            allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
-            store: createChannelSessionStore({ pool, ownerId, keyStore }),
-            onDrop: (drop) =>
-              logFailure('channel_message_dropped', null, { provider: 'whatsapp', ...drop }),
-          }),
+          return finish(createChatSdkTransport(pool, configured));
+        return finish(
+          combineMessagingTransports(
+            createChatSdkTransport(pool, { ...configured, WHATSAPP_ENABLED: 'false' }),
+            createWhatsAppLinkedTransport({
+              allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
+              allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
+              store: createChannelSessionStore({ pool, ownerId, keyStore }),
+              onDrop: (drop) =>
+                logFailure('channel_message_dropped', null, { provider: 'whatsapp', ...drop }),
+            }),
+          ),
         );
       },
     },
