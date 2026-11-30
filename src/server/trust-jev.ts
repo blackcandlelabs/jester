@@ -86,7 +86,7 @@ export function isJev(selection: DecisionSelection) {
 const servedModels: Record<string, readonly string[]> = {
   typesafe: ['jev-1.14.0'],
   openrouter: ['typesafe/jev-1.14-20261014'],
-  'opencode-go': ['jev-1.14', 'jev-1.14.0', 'typesafe/jev-1.14.0'],
+  'opencode-go': ['jev-1.14'],
 };
 
 export function checkJevModel(raw: unknown, selection: DecisionSelection) {

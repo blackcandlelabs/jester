@@ -956,3 +956,18 @@ function withOwnerIds<
     userMessages: words.userMessages?.map((message, index) => ({ ...message, id: ids[index] })),
   };
 }
+
+test('opencode-go accepts only the served model id it reports', async () => {
+  const { checkJevModel } = await import('../src/server/trust-jev.ts');
+  const selection = { provider: 'opencode-go', model: 'jev-1.14' };
+  const answer = {
+    choice: 'message:0',
+    probability: 1,
+    model: { provider: 'opencode-go', requested: 'jev-1.14', served: 'jev-1.14' },
+  };
+  assert.equal(checkJevModel(answer, selection).model.served, 'jev-1.14');
+  for (const served of ['jev-1.14.0', 'typesafe/jev-1.14.0', 'jev-unknown']) {
+    const swapped = { ...answer, model: { ...answer.model, served } };
+    assert.throws(() => checkJevModel(swapped, selection), /The trust decision model changed/);
+  }
+});
