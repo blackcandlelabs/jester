@@ -4,11 +4,27 @@ import { matrixMediaMaxBytes } from './api.ts';
 export function matrixRelation(content: Record<string, unknown>) {
   const value = content['m.relates_to'];
   if (typeof value !== 'object' || value === null) return undefined;
-  const relation = value as { rel_type?: unknown; event_id?: unknown; key?: unknown };
+  const relation = value as {
+    rel_type?: unknown;
+    event_id?: unknown;
+    key?: unknown;
+    'm.in_reply_to'?: unknown;
+  };
+  const nested = relation['m.in_reply_to'];
+  const reply =
+    typeof nested === 'object' && nested !== null ? (nested as { event_id?: unknown }) : undefined;
+  const relType = typeof relation.rel_type === 'string' ? relation.rel_type : undefined;
+  const eventId = typeof relation.event_id === 'string' ? relation.event_id : undefined;
   return {
-    relType: typeof relation.rel_type === 'string' ? relation.rel_type : undefined,
-    eventId: typeof relation.event_id === 'string' ? relation.event_id : undefined,
+    relType,
+    eventId,
     key: typeof relation.key === 'string' ? relation.key : undefined,
+    replyToEventId:
+      typeof reply?.event_id === 'string'
+        ? reply.event_id
+        : relType === 'm.in_reply_to'
+          ? eventId
+          : undefined,
   };
 }
 
@@ -23,7 +39,7 @@ function stripQuote(body: string) {
 export function matrixText(content: Record<string, unknown>) {
   const body = typeof content.body === 'string' ? content.body : '';
   if (!body) return '';
-  return matrixRelation(content)?.relType === 'm.in_reply_to' ? stripQuote(body) : body;
+  return matrixRelation(content)?.replyToEventId ? stripQuote(body) : body;
 }
 
 export function matrixAttachments(

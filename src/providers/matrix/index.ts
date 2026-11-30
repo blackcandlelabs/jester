@@ -209,9 +209,7 @@ export function createMatrixTransport(options: {
               threadId: roomId,
               text,
               ...(attachments.length ? { attachments } : {}),
-              ...(relation?.relType === 'm.in_reply_to' && relation.eventId
-                ? { replyToMessageId: relation.eventId }
-                : {}),
+              ...(relation?.replyToEventId ? { replyToMessageId: relation.replyToEventId } : {}),
               sentAt: new Date(event.origin_server_ts ?? Date.now()),
             });
           }

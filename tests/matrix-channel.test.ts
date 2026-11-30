@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { matrixHomeserver, matrixMediaUrl } from '../src/providers/matrix/api.ts';
 import { createMatrixTransport, type MatrixCursor } from '../src/providers/matrix/index.ts';
+import { matrixRelation } from '../src/providers/matrix/content.ts';
 
 const room = '!ops:example.org';
 const other = '!elsewhere:example.org';
@@ -56,7 +57,7 @@ test('a sync accepts allowlisted rooms and ignores our own events', async () => 
                   event('$2', sender, {
                     msgtype: 'm.text',
                     body: '> <@x:y> quote\n\nreply text',
-                    'm.relates_to': { rel_type: 'm.in_reply_to', event_id: '$1' },
+                    'm.relates_to': { 'm.in_reply_to': { event_id: '$1' } },
                   }),
                   event('$3', user, { msgtype: 'm.text', body: 'mine' }),
                   event('$4', sender, {
@@ -211,4 +212,22 @@ test('a limited timeline is recovered before the cursor advances', async () => {
   assert.deepEqual(accepted, ['missed', 'latest']);
   assert.ok(calls.some((url) => url.includes('/messages?') && url.includes('dir=b')));
   assert.equal(await cursor.read(), 'batch-3');
+});
+
+test('nested reply relations drive both targeting and quote stripping', () => {
+  const reply = matrixRelation({ 'm.relates_to': { 'm.in_reply_to': { event_id: '$1' } } });
+  assert.equal(reply?.replyToEventId, '$1');
+  const legacy = matrixRelation({ 'm.relates_to': { rel_type: 'm.in_reply_to', event_id: '$2' } });
+  assert.equal(legacy?.replyToEventId, '$2');
+  const thread = matrixRelation({
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: '$root',
+      'm.in_reply_to': { event_id: '$3' },
+    },
+  });
+  assert.equal(thread?.relType, 'm.thread');
+  assert.equal(thread?.replyToEventId, '$3');
+  const annotation = matrixRelation({ 'm.relates_to': { rel_type: 'm.annotation', event_id: '$4', key: 'ok' } });
+  assert.equal(annotation?.eventId, '$4');
 });
