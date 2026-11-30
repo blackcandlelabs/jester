@@ -7,7 +7,7 @@ import { nodFetch } from './attribution.ts';
 import { ModelServiceError } from './model-error.ts';
 
 export type DecisionConnection = {
-  provider: 'openai' | 'openrouter' | 'typesafe';
+  provider: 'openai' | 'openrouter' | 'typesafe' | 'opencode-go';
   key: string;
   model?: string;
   region?: OpenAIRegion;
@@ -23,6 +23,11 @@ const services = {
   typesafe: {
     url: 'https://api.typesafe.ai/v1/systemone',
     model: 'jev-1.13.0',
+    rate: 0.042,
+  },
+  'opencode-go': {
+    url: 'https://opencode.ai/inference/go/systemone/v1/systemone',
+    model: 'jev-1.14',
     rate: 0.042,
   },
 };
@@ -210,7 +215,8 @@ export function createDecisionModel(options: {
       const priced =
         model === service.model ||
         (connection.provider === 'typesafe' && model === 'jev-1.14.0') ||
-        (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14');
+        (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14') ||
+        (connection.provider === 'opencode-go' && model === 'jev-1.14');
       const id = crypto.randomUUID();
       let usage: z.infer<typeof usageSchema> | undefined;
       let status: 'succeeded' | 'failed' | 'cancelled' = 'failed';
