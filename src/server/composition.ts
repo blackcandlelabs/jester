@@ -451,7 +451,9 @@ export function createDefaultAdapters(
       return (
         !connection ||
         (connection.method !== 'subscription' &&
-          (connection.provider === 'openai' || connection.provider === 'openrouter'))
+          (connection.provider === 'openai' ||
+            connection.provider === 'openrouter' ||
+            connection.provider === 'opencode-go'))
       );
     },
     resolve: async () => {
@@ -461,12 +463,19 @@ export function createDefaultAdapters(
       const access = await models.resolve();
       if (
         access.method === 'subscription' ||
-        (access.provider !== 'openai' && access.provider !== 'openrouter')
+        (access.provider !== 'openai' &&
+          access.provider !== 'openrouter' &&
+          access.provider !== 'opencode-go')
       )
         return;
       const credential = await access.read();
       if (credential?.type !== 'api_key') throw new Error('The model connection is unavailable.');
-      return { provider: access.provider, key: credential.key, region: credential.region };
+      return {
+        provider: access.provider,
+        key: credential.key,
+        region: credential.region,
+        ...(access.provider === 'opencode-go' ? { model: 'jev-1.14' } : {}),
+      };
     },
   });
   const trustModel = z
