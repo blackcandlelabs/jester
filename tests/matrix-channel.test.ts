@@ -258,3 +258,74 @@ test('a stored reaction is redacted when it is cleared', async () => {
   const redact = calls.find((call) => call.url.includes('/redact/'));
   assert.ok(redact?.url.includes(encodeURIComponent('$reaction')));
 });
+test('a recovered page is replayed in chronological order', async () => {
+  const request = async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/sync?'))
+      return Response.json({
+        next_batch: 'batch-3',
+        rooms: {
+          join: {
+            [room]: {
+              timeline: {
+                limited: true,
+                prev_batch: 'before-2',
+                events: [
+                  {
+                    type: 'm.room.message',
+                    event_id: 'e5',
+                    sender,
+                    origin_server_ts: 5,
+                    content: { msgtype: 'm.text', body: 'latest' },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    if (url.includes('/messages?'))
+      return Response.json({
+        end: 'before-2',
+        chunk: [
+          {
+            type: 'm.room.message',
+            event_id: 'e4',
+            sender,
+            origin_server_ts: 4,
+            content: { msgtype: 'm.text', body: 'missed' },
+          },
+          {
+            type: 'm.room.message',
+            event_id: 'e3',
+            sender,
+            origin_server_ts: 3,
+            content: { msgtype: 'm.text', body: 'oldest' },
+          },
+        ],
+      });
+    return Response.json({ event_id: 'e9' });
+  };
+  const accepted: string[] = [];
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor: memoryCursor('batch-2'),
+    request: request as typeof fetch,
+  });
+  let arrived = () => {};
+  const ready = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  transport.onInput?.(arrived);
+  const accept = async (message: { text: string }) => {
+    accepted.push(message.text);
+  };
+  await transport.poll?.(accept);
+  await ready;
+  await transport.poll?.(accept);
+  await transport.close?.();
+  assert.deepEqual(accepted, ['oldest', 'missed', 'latest']);
+});

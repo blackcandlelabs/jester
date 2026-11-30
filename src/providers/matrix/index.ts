@@ -115,7 +115,7 @@ export function createMatrixTransport(options: {
     for (let page = 0; page < backfillPages && from && !closed; page++) {
       const answer = await api.messages(roomId, from, backfillLimit, lifetime.signal);
       const chunk = answer.chunk ?? [];
-      events.unshift(...chunk);
+      events.unshift(...chunk.slice().reverse());
       if (!answer.end || answer.end === from || !chunk.length) break;
       from = answer.end;
       if (chunk.some((event) => event.event_id && seen.has(event.event_id))) break;
