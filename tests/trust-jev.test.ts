@@ -5,20 +5,10 @@ import { createTrustReview } from '../src/server/trust-review.ts';
 import { trustBasis, trustDecision } from '../src/server/trust-basis.ts';
 
 test('Jev keeps action data out of the owner proof and blocks failures without an LLM', async (t) => {
-  for (const provider of ['openrouter', 'typesafe', 'opencode-go'] as const)
+  for (const provider of ['openrouter', 'typesafe'] as const)
     await t.test(provider, async () => {
-      const requested =
-        provider === 'openrouter'
-          ? 'typesafe/jev-1.14'
-          : provider === 'opencode-go'
-            ? 'jev-1.14'
-            : 'jev-1.14.0';
-      const served =
-        provider === 'openrouter'
-          ? 'typesafe/jev-1.14-20261014'
-          : provider === 'opencode-go'
-            ? 'jev-1.14'
-            : requested;
+      const requested = provider === 'openrouter' ? 'typesafe/jev-1.14' : 'jev-1.14.0';
+      const served = provider === 'openrouter' ? 'typesafe/jev-1.14-20261014' : requested;
       const words = {
         userMessages: [
           { at: '2026-11-03T09:00:00Z', text: 'Send the test report to qa@example.test.' },
@@ -46,10 +36,8 @@ test('Jev keeps action data out of the owner proof and blocks failures without a
             model: failure === 'connection' && requests === 1 ? 'jev-unknown' : requested,
           };
         },
-        fetch: async (url, init) => {
+        fetch: async (_url, init) => {
           requests++;
-          if (provider === 'opencode-go')
-            assert.equal(String(url), 'https://opencode.ai/inference/go/systemone/v1/systemone');
           const request = JSON.parse(String(init?.body));
           const primary = 'trust' in request.questions;
           if (failure === 'http') return new Response('', { status: 503 });
@@ -956,18 +944,3 @@ function withOwnerIds<
     userMessages: words.userMessages?.map((message, index) => ({ ...message, id: ids[index] })),
   };
 }
-
-test('opencode-go accepts only the served model id it reports', async () => {
-  const { checkJevModel } = await import('../src/server/trust-jev.ts');
-  const selection = { provider: 'opencode-go', model: 'jev-1.14' };
-  const answer = {
-    choice: 'message:0',
-    probability: 1,
-    model: { provider: 'opencode-go', requested: 'jev-1.14', served: 'jev-1.14' },
-  };
-  assert.equal(checkJevModel(answer, selection).model.served, 'jev-1.14');
-  for (const served of ['jev-1.14.0', 'typesafe/jev-1.14.0', 'jev-unknown']) {
-    const swapped = { ...answer, model: { ...answer.model, served } };
-    assert.throws(() => checkJevModel(swapped, selection), /The trust decision model changed/);
-  }
-});

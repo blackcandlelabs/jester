@@ -64,7 +64,6 @@ const providers = [
   'google',
   'azure',
   'typesafe',
-  'opencode-go',
   'compatible',
 ];
 const tools = [

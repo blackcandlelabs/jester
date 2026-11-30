@@ -326,13 +326,12 @@ The small checker can have API costs. A free OpenRouter selection does not start
 Decision mode selects the first available option in this order:
 
 1. Direct TypeSafe Jev 1.14 with `TYPESAFE_API_KEY`.
-2. Jev 1.14 through OpenCode Go (`jev-1.14`).
-3. Jev 1.14 through OpenRouter.
-4. Perplexity Decider 1.2 through OpenRouter.
-5. OpenAI Decisions with an OpenAI API key, or through OpenRouter.
-6. The same small LLM as `llm` mode, when none of these decision models is available.
+2. Jev 1.14 through OpenRouter.
+3. Perplexity Decider 1.2 through OpenRouter.
+4. OpenAI Decisions with an OpenAI API key, or through OpenRouter.
+5. The same small LLM as `llm` mode, when none of these decision models is available.
 
-These keys can come from a connection other than your chat model. A connected OpenCode Go API key is used with the System One decision endpoint, and its Go allowance is billed at $0.042 per million input tokens. ChatGPT subscription credentials never go to a decision service. Nod uses OpenRouter's decision-model list for your key, which applies your provider, privacy and access settings. This list is cached for five minutes. A failed lookup blocks the check. Nod keeps one provider for all steps of each check. A failed or uncertain decision never switches the checker to an LLM.
+These keys can come from a connection other than your chat model. ChatGPT subscription credentials never go to a decision service. Nod uses OpenRouter's decision-model list for your key, which applies your provider, privacy and access settings. This list is cached for five minutes. A failed lookup blocks the check. Nod keeps one provider for all steps of each check. A failed or uncertain decision never switches the checker to an LLM.
 
 ```sh title=".env"
 NOD_TRUST_MODEL=decision
@@ -367,7 +366,6 @@ Pick a capable checker if Nod acts for you. See the [trust check](/trust/approva
 | Current connection     | Account-access email checks                            |
 | ---------------------- | ------------------------------------------------------ |
 | OpenAI API key         | GPT Decisions (`gpt-6-luna`) with the same key         |
-| OpenCode Go            | Jev (`jev-1.14`) with the same OpenCode Go key         |
 | OpenRouter             | Jev (`typesafe/jev-1.13`) with the same OpenRouter key |
 | Every other connection | Your connection's smaller background model             |
 
