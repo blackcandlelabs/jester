@@ -329,3 +329,61 @@ test('a recovered page is replayed in chronological order', async () => {
   await transport.close?.();
   assert.deepEqual(accepted, ['oldest', 'missed', 'latest']);
 });
+
+
+test('an event is retried after acceptance throws', async () => {
+  const request = async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/sync?'))
+      return Response.json({
+        next_batch: 'batch-2',
+        rooms: {
+          join: {
+            [room]: {
+              timeline: {
+                events: [
+                  {
+                    type: 'm.room.message',
+                    event_id: 'e1',
+                    sender,
+                    origin_server_ts: 1,
+                    content: { msgtype: 'm.text', body: 'hello' },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    return Response.json({ event_id: 'e9' });
+  };
+  const cursor = memoryCursor('batch-1');
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor,
+    request: request as typeof fetch,
+  });
+  const accepted: string[] = [];
+  let attempts = 0;
+  const accept = async (message: { text: string }) => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('the database is unavailable');
+    accepted.push(message.text);
+  };
+  let arrived = () => {};
+  const ready = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  transport.onInput?.(arrived);
+  await transport.poll?.(accept);
+  await ready;
+  await assert.rejects(transport.poll?.(accept));
+  assert.equal(await cursor.read(), 'batch-1');
+  await transport.poll?.(accept);
+  await transport.close?.();
+  assert.deepEqual(accepted, ['hello']);
+  assert.equal(attempts, 2);
+});

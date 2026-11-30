@@ -181,7 +181,9 @@ export function createMatrixTransport(options: {
         while (pending.length && !closed) {
           const batch = pending[0]!;
           for (const { roomId, event } of batch.events) {
-            if (!event.event_id || !event.sender || !remember(event.event_id)) continue;
+            const eventId = event.event_id;
+            if (!eventId || !event.sender) continue;
+            if (seen.has(eventId)) continue;
             const content = event.content ?? {};
             if (event.type === 'm.reaction') {
               const relation = matrixRelation(content);
@@ -193,14 +195,24 @@ export function createMatrixTransport(options: {
                   messageId: relation.eventId,
                   reaction: relation.key ?? null,
                 });
+              remember(eventId);
               continue;
             }
-            if (event.type !== 'm.room.message' || event.sender === user) continue;
+            if (event.type !== 'm.room.message' || event.sender === user) {
+              remember(eventId);
+              continue;
+            }
             const relation = matrixRelation(content);
-            if (relation?.relType === 'm.replace') continue;
+            if (relation?.relType === 'm.replace') {
+              remember(eventId);
+              continue;
+            }
             const text = matrixText(content);
             const attachments = matrixAttachments(content, (mxc, signal) => api.download(mxc, signal));
-            if (!text && !attachments.length) continue;
+            if (!text && !attachments.length) {
+              remember(eventId);
+              continue;
+            }
             await accept({
               channelId: 'matrix',
               accountId: options.userId,
@@ -212,6 +224,7 @@ export function createMatrixTransport(options: {
               ...(relation?.replyToEventId ? { replyToMessageId: relation.replyToEventId } : {}),
               sentAt: new Date(event.origin_server_ts ?? Date.now()),
             });
+            remember(eventId);
           }
           since = batch.nextBatch;
           await options.cursor.write(since);
