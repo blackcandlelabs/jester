@@ -85,9 +85,17 @@ test('a sync accepts allowlisted rooms and ignores our own events', async () => 
     cursor: memoryCursor('batch-1'),
     request: request as typeof fetch,
   });
-  await transport.poll(async (message) => {
-    accepted.push({ text: message.text, replyToMessageId: message.replyToMessageId });
+  let arrived = () => {};
+  const ready = new Promise<void>((resolve) => {
+    arrived = resolve;
   });
+  transport.onInput?.(arrived);
+  const accept = async (message: { text: string; replyToMessageId?: string }) => {
+    accepted.push({ text: message.text, replyToMessageId: message.replyToMessageId });
+  };
+  await transport.poll?.(accept);
+  await ready;
+  await transport.poll?.(accept);
   assert.deepEqual(
     accepted.map((message) => message.text),
     ['hello', 'reply text'],
@@ -96,6 +104,7 @@ test('a sync accepts allowlisted rooms and ignores our own events', async () => 
   assert.equal(transport.channels[0]?.status, 'configured');
   const sync = calls.find((call) => call.url.includes('/sync?'));
   assert.ok(sync?.url.includes('since=batch-1'));
+  await transport.close?.();
 });
 
 test('a reply carries the transaction id, typing and edits go out', async () => {

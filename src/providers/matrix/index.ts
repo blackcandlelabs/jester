@@ -8,6 +8,7 @@ import type {
   MessagingTransport,
 } from '../../ports/messaging.ts';
 import { createMatrixApi, matrixHomeserver, matrixRoomId, matrixUserId, MatrixRequestError } from './api.ts';
+import type { MatrixSyncEvent } from './api.ts';
 import { matrixAttachments, matrixRelation, matrixText } from './content.ts';
 
 export interface MatrixCursor {
@@ -46,6 +47,8 @@ export function createMatrixCursor(pool: Pool, accountId: string): MatrixCursor 
 
 const syncTimeoutMs = 30000;
 const messageLimit = 16000;
+const syncBackoffMs = 5000;
+const pendingLimit = 100;
 
 export function createMatrixTransport(options: {
   homeserver: string;
@@ -65,6 +68,10 @@ export function createMatrixTransport(options: {
   const rooms = options.rooms.filter((room) => matrixRoomId(room));
   const allowed = new Set(rooms);
   const reactions = new Map<string, string>();
+  const pending: Array<{ nextBatch: string; events: Array<{ roomId: string; event: MatrixSyncEvent }> }> = [];
+  let fetched: Promise<void> | undefined;
+  let fetchFailure: MessagingConnectionError | undefined;
+  let inputListener: (() => void) | undefined;
   const lifetime = new AbortController();
   let closed = false;
   let polling = false;
@@ -87,8 +94,59 @@ export function createMatrixTransport(options: {
     if (seen.size > 500 && oldest) seen.delete(oldest);
     return true;
   };
+
+  function pause(ms: number) {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        lifetime.signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      lifetime.signal.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  async function fetchUpdates() {
+    while (!closed) {
+      if (pending.length >= pendingLimit) {
+        await pause(syncBackoffMs);
+        continue;
+      }
+      try {
+        if (since === undefined) since = await options.cursor.read();
+        if (since === undefined) {
+          const baseline = await api.sync({ timeoutMs: 0, signal: lifetime.signal });
+          since = baseline.next_batch;
+          await options.cursor.write(since);
+          continue;
+        }
+        const answer = await api.sync({ since, timeoutMs: syncTimeoutMs, signal: lifetime.signal });
+        const events: Array<{ roomId: string; event: MatrixSyncEvent }> = [];
+        for (const [roomId, room] of Object.entries(answer.rooms?.join ?? {})) {
+          if (!allowed.has(roomId)) continue;
+          for (const event of room.timeline?.events ?? []) events.push({ roomId, event });
+        }
+        since = answer.next_batch;
+        pending.push({ nextBatch: answer.next_batch, events });
+        if (events.length) inputListener?.();
+      } catch (cause) {
+        if (closed) return;
+        fetchFailure =
+          cause instanceof MessagingConnectionError
+            ? cause
+            : new MessagingConnectionError('The Matrix sync failed.');
+        inputListener?.();
+        await pause(syncBackoffMs);
+      }
+    }
+  }
+
   return {
     channels: [channel],
+    onInput(listener) {
+      inputListener = listener;
+    },
     async receive() {
       return { status: 404, body: { error: 'Matrix does not use webhooks.' } };
     },
@@ -96,17 +154,15 @@ export function createMatrixTransport(options: {
       if (closed || polling) return;
       polling = true;
       try {
-        if (since === undefined) since = await options.cursor.read();
-        if (since === undefined) {
-          const baseline = await api.sync({ timeoutMs: 0, signal: lifetime.signal });
-          since = baseline.next_batch;
-          await options.cursor.write(since);
-          return;
+        fetched ??= fetchUpdates();
+        if (fetchFailure) {
+          const failure = fetchFailure;
+          fetchFailure = undefined;
+          throw failure;
         }
-        const answer = await api.sync({ since, timeoutMs: syncTimeoutMs, signal: lifetime.signal });
-        for (const [roomId, room] of Object.entries(answer.rooms?.join ?? {})) {
-          if (!allowed.has(roomId)) continue;
-          for (const event of room.timeline?.events ?? []) {
+        while (pending.length && !closed) {
+          const batch = pending[0]!;
+          for (const { roomId, event } of batch.events) {
             if (!event.event_id || !event.sender || !remember(event.event_id)) continue;
             const content = event.content ?? {};
             if (event.type === 'm.reaction') {
@@ -141,9 +197,10 @@ export function createMatrixTransport(options: {
               sentAt: new Date(event.origin_server_ts ?? Date.now()),
             });
           }
+          since = batch.nextBatch;
+          await options.cursor.write(since);
+          pending.shift();
         }
-        since = answer.next_batch;
-        await options.cursor.write(since);
       } catch (cause) {
         if (cause instanceof MessagingConnectionError) throw cause;
         throw new MessagingConnectionError('The Matrix sync failed.');
