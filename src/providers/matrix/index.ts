@@ -78,6 +78,8 @@ export function createMatrixTransport(options: {
   const rooms = options.rooms.filter((room) => matrixRoomId(room));
   const allowed = new Set(rooms);
   const reactions = new Map<string, Map<string, string>>();
+  const inboundReactions = new Map<string, { messageId: string; senderId: string }>();
+  const redactedReactions = new Set<string>();
   const pending: Array<{ nextBatch: string; events: Array<{ roomId: string; event: MatrixSyncEvent }> }> = [];
   let fetched: Promise<void> | undefined;
   let fetchFailure: MessagingConnectionError | undefined;
@@ -103,6 +105,18 @@ export function createMatrixTransport(options: {
     const oldest = seen.values().next().value;
     if (seen.size > 500 && oldest) seen.delete(oldest);
     return true;
+  };
+  const forgetReaction = (eventId: string) => {
+    inboundReactions.delete(eventId);
+    redactedReactions.add(eventId);
+    const oldest = redactedReactions.values().next().value;
+    if (redactedReactions.size > 500 && oldest) redactedReactions.delete(oldest);
+    for (const [messageId, sent] of reactions)
+      for (const [key, id] of sent)
+        if (id === eventId) {
+          sent.delete(key);
+          if (!sent.size) reactions.delete(messageId);
+        }
   };
 
   function pause(ms: number) {
@@ -216,9 +230,39 @@ export function createMatrixTransport(options: {
             if (!eventId || !event.sender) continue;
             if (seen.has(eventId)) continue;
             const content = event.content ?? {};
+            if (event.type === 'm.room.redaction') {
+              const target =
+                typeof event.redacts === 'string'
+                  ? event.redacts
+                  : typeof content.redacts === 'string'
+                    ? content.redacts
+                    : undefined;
+              const removed = target ? inboundReactions.get(target) : undefined;
+              if (target) forgetReaction(target);
+              if (removed)
+                await react?.({
+                  channelId: 'matrix',
+                  accountId: options.userId,
+                  senderId: removed.senderId,
+                  messageId: removed.messageId,
+                  reaction: null,
+                });
+              remember(eventId);
+              continue;
+            }
             if (event.type === 'm.reaction') {
+              if (redactedReactions.has(eventId)) {
+                remember(eventId);
+                continue;
+              }
               const relation = matrixRelation(content);
-              if (relation?.eventId)
+              if (relation?.eventId) {
+                inboundReactions.set(eventId, {
+                  messageId: relation.eventId,
+                  senderId: event.sender,
+                });
+                const oldest = inboundReactions.keys().next().value;
+                if (inboundReactions.size > 500 && oldest) inboundReactions.delete(oldest);
                 await react?.({
                   channelId: 'matrix',
                   accountId: options.userId,
@@ -226,6 +270,7 @@ export function createMatrixTransport(options: {
                   messageId: relation.eventId,
                   reaction: relation.key ?? null,
                 });
+              }
               remember(eventId);
               continue;
             }

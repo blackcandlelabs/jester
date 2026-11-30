@@ -593,3 +593,78 @@ test('an event is retried after acceptance throws', async () => {
   assert.deepEqual(accepted, ['hello']);
   assert.equal(attempts, 2);
 });
+
+test('a redacted inbound reaction is delivered as a removal, once', async () => {
+  const request = async (input: string | URL | Request) => {
+    if (String(input).includes('/sync?'))
+      return Response.json({
+        next_batch: 'batch-2',
+        rooms: {
+          join: {
+            [room]: {
+              timeline: {
+                events: [
+                  {
+                    type: 'm.reaction',
+                    event_id: '$r1',
+                    sender,
+                    origin_server_ts: 1,
+                    content: {
+                      'm.relates_to': { rel_type: 'm.annotation', event_id: '$sent', key: 'ok' },
+                    },
+                  },
+                  {
+                    type: 'm.room.redaction',
+                    event_id: '$d1',
+                    sender,
+                    origin_server_ts: 2,
+                    redacts: '$r1',
+                    content: {},
+                  },
+                  {
+                    type: 'm.reaction',
+                    event_id: '$r1',
+                    sender,
+                    origin_server_ts: 1,
+                    content: {
+                      'm.relates_to': { rel_type: 'm.annotation', event_id: '$sent', key: 'ok' },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    return Response.json({ event_id: '$new' });
+  };
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor: memoryCursor('batch-1'),
+    request: request as typeof fetch,
+  });
+  const received: { messageId: string; senderId: string; reaction: string | null }[] = [];
+  let arrived = () => {};
+  const ready = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  transport.onInput?.(arrived);
+  const accept = async () => {};
+  const react = async (reaction: { messageId: string; senderId: string; reaction: string | null }) => {
+    received.push(reaction);
+  };
+  await transport.poll?.(accept, undefined, react);
+  await ready;
+  await transport.poll?.(accept, undefined, react);
+  await transport.close?.();
+  assert.deepEqual(
+    received.map((reaction) => [reaction.messageId, reaction.senderId, reaction.reaction]),
+    [
+      ['$sent', sender, 'ok'],
+      ['$sent', sender, null],
+    ],
+  );
+});

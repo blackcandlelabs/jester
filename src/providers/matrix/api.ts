@@ -75,6 +75,7 @@ export interface MatrixSyncEvent {
   room_id?: string;
   sender?: string;
   event_id?: string;
+  redacts?: string;
   origin_server_ts?: number;
   content?: Record<string, unknown>;
 }
