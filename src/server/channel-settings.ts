@@ -19,7 +19,7 @@ import type {
 import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type { ChannelPairingRequest } from '../ports/messaging.ts';
 
-const providerSchema = z.enum(['telegram', 'whatsapp', 'matrix']);
+const providerSchema = z.enum(['telegram', 'whatsapp']);
 const linkedModes = new Set(['linked', 'bot', 'self-chat']);
 export type ChannelConnectionObservation = {
   channel: ChannelProvider;
@@ -150,14 +150,6 @@ const fields: Record<ChannelProvider, Set<string>> = {
     'WHATSAPP_VERIFY_TOKEN',
     'WHATSAPP_PAIRING_CODE_HASH',
     'WHATSAPP_PAIRING_EXPIRES_AT',
-  ]),
-  matrix: new Set([
-    'MATRIX_ENABLED',
-    'MATRIX_HOMESERVER_URL',
-    'MATRIX_ACCESS_TOKEN',
-    'MATRIX_USER_ID',
-    'MATRIX_ROOM_IDS',
-    'MATRIX_ALLOWED_USER_IDS',
   ]),
 };
 export function managedChannelEnvironment(environment: Record<string, string | undefined>) {
