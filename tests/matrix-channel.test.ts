@@ -394,6 +394,32 @@ test('every event id from a split message is returned', async () => {
   assert.equal(posted.id, '$part');
 });
 
+test('an outbound message cannot leave the configured rooms', async () => {
+  const request = async () => Response.json({ event_id: '$x' });
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor: memoryCursor('batch-1'),
+    request: request as typeof fetch,
+  });
+  await assert.rejects(
+    transport.post({ channelId: 'matrix', accountId: user, threadId: other, text: 'hello' }),
+    /The Matrix room is not configured/,
+  );
+  assert.equal(
+    await transport.react?.({
+      channelId: 'matrix',
+      accountId: user,
+      threadId: other,
+      messageId: '$m',
+      reaction: 'yes',
+    }),
+    'unsupported',
+  );
+});
+
 test('nested reply relations drive both targeting and quote stripping', () => {
   const reply = matrixRelation({ 'm.relates_to': { 'm.in_reply_to': { event_id: '$1' } } });
   assert.equal(reply?.replyToEventId, '$1');
