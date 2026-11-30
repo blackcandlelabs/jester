@@ -115,10 +115,18 @@ export function createMatrixTransport(options: {
     for (let page = 0; page < backfillPages && from && !closed; page++) {
       const answer = await api.messages(roomId, from, backfillLimit, lifetime.signal);
       const chunk = answer.chunk ?? [];
-      events.unshift(...chunk.slice().reverse());
+      let boundary = -1;
+      for (let index = chunk.length - 1; index >= 0; index--) {
+        const eventId = chunk[index]?.event_id;
+        if (eventId && seen.has(eventId)) {
+          boundary = index;
+          break;
+        }
+      }
+      events.unshift(...(boundary >= 0 ? chunk.slice(boundary + 1) : chunk).reverse());
+      if (boundary >= 0) break;
       if (!answer.end || answer.end === from || !chunk.length) break;
       from = answer.end;
-      if (chunk.some((event) => event.event_id && seen.has(event.event_id))) break;
     }
     return events;
   }
@@ -133,6 +141,11 @@ export function createMatrixTransport(options: {
         if (since === undefined) since = await options.cursor.read();
         if (since === undefined) {
           const baseline = await api.sync({ timeoutMs: 0, signal: lifetime.signal });
+          for (const roomId of Object.keys(baseline.rooms?.join ?? {})) {
+            if (!allowed.has(roomId)) continue;
+            for (const event of baseline.rooms?.join?.[roomId]?.timeline?.events ?? [])
+              if (event.event_id) remember(event.event_id);
+          }
           since = baseline.next_batch;
           await options.cursor.write(since);
           continue;
