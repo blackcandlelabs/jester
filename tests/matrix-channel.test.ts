@@ -3,6 +3,7 @@ import test from 'node:test';
 import { matrixHomeserver, matrixMediaUrl } from '../src/providers/matrix/api.ts';
 import { createMatrixTransport, type MatrixCursor } from '../src/providers/matrix/index.ts';
 import { matrixRelation } from '../src/providers/matrix/content.ts';
+import { MessagingConnectionError } from '../src/ports/messaging.ts';
 
 const room = '!ops:example.org';
 const other = '!elsewhere:example.org';
@@ -212,6 +213,131 @@ test('a limited timeline is recovered before the cursor advances', async () => {
   assert.deepEqual(accepted, ['missed', 'latest']);
   assert.ok(calls.some((url) => url.includes('/messages?') && url.includes('dir=b')));
   assert.equal(await cursor.read(), 'batch-3');
+});
+
+test('a baseline marks the recovery boundary so skipped history is not accepted', async () => {
+  const calls: string[] = [];
+  let syncs = 0;
+  const request = async (input: string | URL | Request) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('/sync?')) {
+      syncs += 1;
+      if (syncs === 1)
+        return Response.json({
+          next_batch: 'batch-1',
+          rooms: {
+            join: {
+              [room]: {
+                timeline: {
+                  events: [
+                    {
+                      type: 'm.room.message',
+                      event_id: '$old',
+                      sender,
+                      origin_server_ts: 1,
+                      content: { msgtype: 'm.text', body: 'old instruction' },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        });
+      return Response.json({
+        next_batch: 'batch-2',
+        rooms: {
+          join: {
+            [room]: {
+              timeline: {
+                limited: true,
+                prev_batch: 'before-1',
+                events: [
+                  {
+                    type: 'm.room.message',
+                    event_id: '$new',
+                    sender,
+                    origin_server_ts: 2,
+                    content: { msgtype: 'm.text', body: 'new instruction' },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    }
+    if (url.includes('/messages?'))
+      return Response.json({
+        end: 'before-1',
+        chunk: [
+          {
+            type: 'm.room.message',
+            event_id: '$old',
+            sender,
+            origin_server_ts: 1,
+            content: { msgtype: 'm.text', body: 'old instruction' },
+          },
+        ],
+      });
+    return Response.json({ event_id: '$x' });
+  };
+  const accepted: string[] = [];
+  const cursor = memoryCursor();
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor,
+    request: request as typeof fetch,
+  });
+  let arrived = () => {};
+  const ready = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  transport.onInput?.(arrived);
+  const accept = async (message: { text: string }) => {
+    accepted.push(message.text);
+  };
+  await transport.poll?.(accept);
+  await ready;
+  await transport.poll?.(accept);
+  await transport.close?.();
+  assert.deepEqual(accepted, ['new instruction']);
+  assert.ok(calls.some((url) => url.includes('/sync?') && url.includes('timeout=0')));
+  assert.equal(await cursor.read(), 'batch-2');
+});
+
+test('a sync failure keeps the underlying cause', async () => {
+  const failure = new TypeError('fetch failed');
+  const request = async (input: string | URL | Request) => {
+    if (String(input).includes('/sync?')) throw failure;
+    return Response.json({ event_id: '$x' });
+  };
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor: memoryCursor('batch-1'),
+    request: request as typeof fetch,
+  });
+  let failed = () => {};
+  const ready = new Promise<void>((resolve) => {
+    failed = resolve;
+  });
+  transport.onInput?.(failed);
+  await transport.poll?.(async () => {});
+  await ready;
+  const attempt = transport.poll?.(async () => {}) ?? Promise.resolve();
+  await assert.rejects(attempt, (error: Error) => {
+    assert.ok(error instanceof MessagingConnectionError);
+    assert.equal(error.cause, failure);
+    assert.equal(error.message, 'The Matrix sync failed.');
+    return true;
+  });
+  await transport.close?.();
 });
 
 test('nested reply relations drive both targeting and quote stripping', () => {
