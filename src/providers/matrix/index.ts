@@ -264,7 +264,7 @@ export function createMatrixTransport(options: {
       }
     },
     async post(input) {
-      if (!matrixRoomId(input.threadId))
+      if (!allowed.has(input.threadId))
         throw new MessagingConnectionError('The Matrix room is not configured.');
       const files = input.attachments ?? [];
       const failure = files.length
@@ -279,6 +279,7 @@ export function createMatrixTransport(options: {
       return ids.length > 1 ? { id, ids } : { id };
     },
     async react(input) {
+      if (!allowed.has(input.threadId)) return 'unsupported';
       if (input.reaction === null) {
         const sent = reactions.get(input.messageId);
         if (!sent?.size) return 'unsupported';
@@ -292,11 +293,11 @@ export function createMatrixTransport(options: {
       return 'sent';
     },
     async presence(input) {
-      if (!user) return;
+      if (!user || !allowed.has(input.threadId)) return;
       await api.typing(input.threadId, user, Boolean(input.status));
     },
     async progress(input) {
-      if (!matrixRoomId(input.threadId))
+      if (!allowed.has(input.threadId))
         throw new MessagingConnectionError('The Matrix room is not configured.');
       await api.send(input.threadId, 'm.room.message', {
         msgtype: 'm.text',
