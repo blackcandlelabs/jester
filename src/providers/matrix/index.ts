@@ -17,30 +17,37 @@ export interface MatrixCursor {
   write(nextBatch: string): Promise<void>;
 }
 
-export function createMatrixCursor(pool: Pool, accountId: string): MatrixCursor {
+export function createMatrixCursor(pool: Pool, ownerId: string, accountId: string): MatrixCursor {
   let ready: Promise<void> | undefined;
   const table = () => {
     ready ??= pool
       .query(
-        'CREATE TABLE IF NOT EXISTS matrix_sync_cursors(account_id text PRIMARY KEY,next_batch text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now())',
+        'CREATE TABLE IF NOT EXISTS matrix_sync_cursors(owner_id text NOT NULL,account_id text NOT NULL,next_batch text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(owner_id,account_id))',
       )
-      .then(() => undefined);
+      .then(
+        () => undefined,
+        (cause) => {
+          ready = undefined;
+          throw cause;
+        },
+      );
     return ready;
   };
+  const scope = [ownerId, accountId];
   return {
     async read() {
       await table();
       const result = await pool.query<{ next_batch: string }>(
-        'SELECT next_batch FROM matrix_sync_cursors WHERE account_id=$1',
-        [accountId],
+        'SELECT next_batch FROM matrix_sync_cursors WHERE owner_id=$1 AND account_id=$2',
+        scope,
       );
       return result.rows[0]?.next_batch;
     },
     async write(nextBatch) {
       await table();
       await pool.query(
-        'INSERT INTO matrix_sync_cursors(account_id,next_batch) VALUES($1,$2) ON CONFLICT(account_id) DO UPDATE SET next_batch=EXCLUDED.next_batch,updated_at=now()',
-        [accountId, nextBatch],
+        'INSERT INTO matrix_sync_cursors(owner_id,account_id,next_batch) VALUES($1,$2,$3) ON CONFLICT(owner_id,account_id) DO UPDATE SET next_batch=EXCLUDED.next_batch,updated_at=now()',
+        [...scope, nextBatch],
       );
     },
   };

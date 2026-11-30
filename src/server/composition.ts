@@ -695,7 +695,7 @@ export function createDefaultAdapters(
                 userId: configured.MATRIX_USER_ID ?? '',
                 rooms: roomList(configured.MATRIX_ROOM_IDS),
                 allowedSenderIds: roomList(configured.MATRIX_ALLOWED_USER_IDS),
-                cursor: createMatrixCursor(pool, configured.MATRIX_USER_ID ?? 'matrix'),
+                cursor: createMatrixCursor(pool, ownerId, configured.MATRIX_USER_ID ?? 'matrix'),
               })
             : undefined;
         const finish = (base: MessagingTransport) =>
