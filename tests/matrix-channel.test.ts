@@ -142,3 +142,73 @@ test('a reply carries the transaction id, typing and edits go out', async () => 
   const edit = calls.find((call) => JSON.stringify(call.body ?? {}).includes('m.replace'));
   assert.equal((edit?.body?.['m.relates_to'] as { rel_type?: string } | undefined)?.rel_type, 'm.replace');
 });
+
+test('a limited timeline is recovered before the cursor advances', async () => {
+  const calls: string[] = [];
+  const request = async (input: string | URL | Request) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('/sync?'))
+      return Response.json({
+        next_batch: 'batch-3',
+        rooms: {
+          join: {
+            [room]: {
+              timeline: {
+                limited: true,
+                prev_batch: 'before-2',
+                events: [
+                  {
+                    type: 'm.room.message',
+                    event_id: '$5',
+                    sender,
+                    origin_server_ts: 5,
+                    content: { msgtype: 'm.text', body: 'latest' },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    if (url.includes('/messages?'))
+      return Response.json({
+        end: 'before-2',
+        chunk: [
+          {
+            type: 'm.room.message',
+            event_id: '$4',
+            sender,
+            origin_server_ts: 4,
+            content: { msgtype: 'm.text', body: 'missed' },
+          },
+        ],
+      });
+    return Response.json({ event_id: '$x' });
+  };
+  const accepted: string[] = [];
+  const cursor = memoryCursor('batch-2');
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor,
+    request: request as typeof fetch,
+  });
+  let arrived = () => {};
+  const ready = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  transport.onInput?.(arrived);
+  const accept = async (message: { text: string }) => {
+    accepted.push(message.text);
+  };
+  await transport.poll?.(accept);
+  await ready;
+  await transport.poll?.(accept);
+  await transport.close?.();
+  assert.deepEqual(accepted, ['missed', 'latest']);
+  assert.ok(calls.some((url) => url.includes('/messages?') && url.includes('dir=b')));
+  assert.equal(await cursor.read(), 'batch-3');
+});

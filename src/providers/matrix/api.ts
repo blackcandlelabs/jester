@@ -81,7 +81,12 @@ export interface MatrixSyncEvent {
 
 export interface MatrixSyncResponse {
   next_batch: string;
-  rooms?: { join?: Record<string, { timeline?: { events?: MatrixSyncEvent[] } }> };
+  rooms?: {
+    join?: Record<
+      string,
+      { timeline?: { events?: MatrixSyncEvent[]; limited?: boolean; prev_batch?: string } }
+    >;
+  };
 }
 
 function jsonObject(text: string) {
@@ -145,6 +150,15 @@ export function createMatrixApi(options: {
       if (typeof answer.next_batch !== 'string')
         throw new MessagingConnectionError('The Matrix sync answer is invalid.');
       return answer;
+    },
+    async messages(roomId: string, from: string, limit: number, signal?: AbortSignal) {
+      const query = new URLSearchParams({ from, dir: 'b', limit: String(limit) });
+      return (await call(
+        'GET',
+        rooms + encodeURIComponent(roomId) + '/messages?' + query.toString(),
+        undefined,
+        signal,
+      )) as { chunk?: MatrixSyncEvent[]; end?: string };
     },
     async send(roomId: string, type: string, content: Record<string, unknown>) {
       const answer = (await call(

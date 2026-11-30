@@ -49,6 +49,8 @@ const syncTimeoutMs = 30000;
 const messageLimit = 16000;
 const syncBackoffMs = 5000;
 const pendingLimit = 100;
+const backfillLimit = 100;
+const backfillPages = 20;
 
 export function createMatrixTransport(options: {
   homeserver: string;
@@ -107,6 +109,20 @@ export function createMatrixTransport(options: {
     });
   }
 
+  async function backfill(roomId: string, prevBatch: string | undefined): Promise<MatrixSyncEvent[]> {
+    const events: MatrixSyncEvent[] = [];
+    let from = prevBatch;
+    for (let page = 0; page < backfillPages && from && !closed; page++) {
+      const answer = await api.messages(roomId, from, backfillLimit, lifetime.signal);
+      const chunk = answer.chunk ?? [];
+      events.unshift(...chunk);
+      if (!answer.end || answer.end === from || !chunk.length) break;
+      from = answer.end;
+      if (chunk.some((event) => event.event_id && seen.has(event.event_id))) break;
+    }
+    return events;
+  }
+
   async function fetchUpdates() {
     while (!closed) {
       if (pending.length >= pendingLimit) {
@@ -125,7 +141,9 @@ export function createMatrixTransport(options: {
         const events: Array<{ roomId: string; event: MatrixSyncEvent }> = [];
         for (const [roomId, room] of Object.entries(answer.rooms?.join ?? {})) {
           if (!allowed.has(roomId)) continue;
-          for (const event of room.timeline?.events ?? []) events.push({ roomId, event });
+          const timeline = room.timeline;
+          const recovered = timeline?.limited ? await backfill(roomId, timeline?.prev_batch) : [];
+          for (const event of [...recovered, ...(timeline?.events ?? [])]) events.push({ roomId, event });
         }
         since = answer.next_batch;
         pending.push({ nextBatch: answer.next_batch, events });
