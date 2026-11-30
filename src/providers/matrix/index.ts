@@ -299,10 +299,13 @@ export function createMatrixTransport(options: {
     async progress(input) {
       if (!allowed.has(input.threadId))
         throw new MessagingConnectionError('The Matrix room is not configured.');
+      const quote = (status: string) =>
+        input.text + '\n\n' + status.split('\n').map((line) => '> ' + line).join('\n');
+      const text = input.status ? quote(input.status) : input.text;
       await api.send(input.threadId, 'm.room.message', {
         msgtype: 'm.text',
-        body: '* ' + input.text,
-        'm.new_content': { msgtype: 'm.text', body: input.text },
+        body: '* ' + text,
+        'm.new_content': { msgtype: 'm.text', body: text },
         'm.relates_to': { rel_type: 'm.replace', event_id: input.messageId },
       });
     },
