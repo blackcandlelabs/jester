@@ -155,6 +155,7 @@ import {
 import { localArtifacts } from './artifacts.ts';
 import { memoryFileName, memoryMarkdown } from '../shared/memory-export.ts';
 import { createChannels } from './channels.ts';
+import { channelConnected, createPhoneOffer } from './phone-offer.ts';
 import { createChannelSettings, managedChannelEnvironment } from './channel-settings.ts';
 import { createChannelMedia } from './channel-media.ts';
 import { createChannelSessionStore } from './channel-session.ts';
@@ -1083,6 +1084,12 @@ async function initializeApplication(
   });
   const writingStyle = createWritingStyleLearning({ memory, curator });
   let channels: Awaited<ReturnType<typeof createChannels>> | undefined;
+  const phoneOffer = createPhoneOffer({
+    pool,
+    ownerId,
+    channels: async (client) => channels?.status(client),
+    refresh,
+  });
   const communication = createCommunication({
     pool,
     ownerId,
@@ -1136,6 +1143,7 @@ async function initializeApplication(
     enqueueTurn,
     refresh,
     ownerChannel: (client) => channels?.ownerChannel(client) ?? Promise.resolve('web'),
+    phoneOffer,
     retireScheduleConfirmations: (client, id, waitForSend) => {
       if (!retireScheduleConfirmations) throw new Error('Approvals are not ready.');
       return retireScheduleConfirmations(client, id, waitForSend);
@@ -1352,6 +1360,8 @@ async function initializeApplication(
       await sweepExpiredTurns().catch((error) => logFailure('turn_lease_sweep', error));
       await tasks.wakeDue().catch((error) => logFailure('task_wake', error));
     },
+    minute: () =>
+      onboardingSuggestions.offer().catch((error) => logFailure('onboarding_offer_failed', error)),
     due: () => proactivity.due(),
   });
   options.starting?.('apps');
@@ -2105,7 +2115,11 @@ async function initializeApplication(
     observe: (run) => analytics.withSystemWork(ownerId, 'onboarding', run),
     curator: onboardingCurator,
     timeZone: async () => (await getPreferences()).timeZone,
+    quiet: async () => isQuietTime(await getPreferences()),
+    paused: async () => Boolean(await ledger.reachedLimit()),
+    analytics: captureAnalytics,
     mailCheck,
+    connectable: async () => (await integrations.catalog()).map((service) => service.slug),
     answers: async () =>
       (await memory.load()).entries
         .filter((entry) => entry.origin === 'stated' && entry.slug === 'onboarding')
@@ -2260,7 +2274,7 @@ async function initializeApplication(
   const trust = createTrust({
     pool,
     ownerId,
-    review: async (instructions, input, signal, question) => {
+    review: async (instructions, input, signal, question, responseSchema) => {
       if (question) {
         const values = question.choices.map(({ value }) => JSON.stringify(value)).join(', ');
         instructions +=
@@ -2269,7 +2283,7 @@ async function initializeApplication(
             : `\nReply with only JSON with one property, ${JSON.stringify(question.name)}. Its value must be one of: ${values}.`;
       }
       return trustCurator.configured
-        ? trustCurator.curate({ task: 'review', instructions, input }, signal)
+        ? trustCurator.curate({ task: 'review', instructions, input, responseSchema }, signal)
         : undefined;
     },
     ...(adapters.trustModel === 'decision' && adapters.trustDecisions
@@ -3006,10 +3020,7 @@ async function initializeApplication(
             JSON.stringify(
               (await channels?.status())?.map((channel) => ({
                 channel: channel.provider,
-                connected:
-                  channel.status === 'configured' &&
-                  channel.ownerLinked &&
-                  channel.available !== false,
+                connected: channelConnected(channel),
                 ...(channel.error ? { error: channel.error } : {}),
                 lastMessageFromOwner: channel.lastMessageAt,
               })) ?? [],
@@ -3387,6 +3398,7 @@ async function initializeApplication(
     forgetLearned: devTools ? async () => void (await memory.control({ clear: true })) : undefined,
     activity: activity.current,
     planningTasks: onboardingSuggestions.planning,
+    phoneOffer: phoneOffer.pending,
     computer,
     saveLogin: (login) => vault.saveLogin(login),
     configuration: () => {
@@ -3486,6 +3498,7 @@ async function initializeApplication(
   computerUse.registerRoutes(app);
   personal.registerRoutes(app);
   scheduleIdeas.registerRoutes(app);
+  phoneOffer.registerRoutes(app);
   onboardingSuggestions.registerRoutes(app);
   onboardingProfile.registerRoutes(app);
   tasks.registerRoutes(app);

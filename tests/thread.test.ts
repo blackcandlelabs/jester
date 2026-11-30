@@ -28,6 +28,7 @@ import {
 import {
   ContextLimitError,
   ModelRequestError,
+  InvalidToolCallsError,
   OutputLimitError,
   ToolFailureError,
   type RuntimeContext,
@@ -57,6 +58,7 @@ import type { ProductAnalytics } from '../src/ports/analytics.ts';
 import { createAnalytics, snapshotAnalytics } from '../src/server/analytics.ts';
 import { accessCookie, accessKey } from '../src/server/access.ts';
 import { suggestedTaskStatus } from '../src/web/lib/chat-messages.ts';
+import { moreIdeasLine } from '../src/shared/sender-apps.ts';
 
 test(
   'one thread runs every turn in order on the same session and workspace',
@@ -313,6 +315,18 @@ test(
           );
         }
         assert.equal(phases.size, 3);
+        assert.equal(await thread.boss.getSchedule('minute'), null);
+        await createTriage({
+          consumers,
+          signal: async () => {},
+          due: async () => {},
+          minute: async () => {},
+        }).initializeHeartbeat();
+        const everyMinute = thread.boss.previewSchedule(
+          (await thread.boss.getSchedule('minute'))!.cron,
+          { tz: 'UTC', from: new Date('2026-01-01T00:00:00Z'), count: 3 },
+        );
+        assert.equal(everyMinute[2]!.getTime() - everyMinute[0]!.getTime(), 120000);
       } finally {
         await consumers.close();
       }
@@ -423,8 +437,13 @@ test(
     let planAnswer: (owner: string) => unknown = () => null;
     let planGate: Promise<void> | undefined;
     const suggestionApps = new Map<string, Connection[]>();
-    const onboardingFor = (owner: string, configured = () => true) =>
+    const onboardingFor = (
+      owner: string,
+      configured = () => true,
+      extra: Partial<Parameters<typeof createOnboardingSuggestions>[0]> = {},
+    ) =>
       createOnboardingSuggestions({
+        ...extra,
         ownerId: owner,
         timeZone: async () => 'UTC',
         curator: {
@@ -439,7 +458,10 @@ test(
             return planAnswer(owner);
           },
         },
-        answers: async () => [`Working on: a synthetic newsletter for ${owner}`],
+        answers: async () => [
+          `Working on: a synthetic newsletter for ${owner}`,
+          `What they want off their plate first: Stay on top of email and Slack${owner === 'synthetic-other-owner' ? ', Take care of recurring tasks' : ''}.`,
+        ],
         discovery: {
           accounts: async () =>
             (suggestionApps.get(owner) ?? (currentApps as Connection[]))
@@ -471,6 +493,7 @@ test(
             ),
         },
         telegram: async () => false,
+        connectable: async () => [],
         mailCheck: async (emails) =>
           emails.map((email) => /verification code/i.test(`${email.subject}\n${email.text}`)),
       });
@@ -691,6 +714,8 @@ test(
           throw new Error('Synthetic runtime failure.');
         if (context.prompt === 'output limit fixture')
           throw new OutputLimitError('Synthetic output limit.');
+        if (context.prompt === 'invalid tool calls fixture')
+          throw new InvalidToolCallsError('Synthetic invalid tool calls.');
         if (context.prompt === 'tool refusal fixture')
           throw new ToolFailureError('The bash tool failed five times. Trust refused the command.');
         if (context.prompt === 'disk full fixture')
@@ -805,7 +830,7 @@ test(
           taken.set(context.turnId, messages);
           if (messages.length) await context.manage('provenance_fixture', {});
         }
-        if (context.attachments.length)
+        if (context.attachments[0]?.workspaceFile)
           stagedReads.set(context.prompt, await readFile(context.attachments[0].path, 'utf8'));
         workspaceListings.set(context.prompt, await readdir(context.workspacePath));
         const modelError = modelErrors.get(context.prompt);
@@ -3746,29 +3771,72 @@ test(
         assert.doesNotMatch(draft.summary, /Synthetic runtime failure/);
       });
 
-      await t.test('a reply cut off at its output limit offers no bug report', async () => {
-        const failed = await thread.submitUserMessage('output limit fixture');
-        await waitFor(settled(failed.turnId));
-        const shown = async () =>
-          (
-            await db.pool.query(
-              "SELECT presentation FROM messages WHERE turn_id=$1 AND role='assistant' AND stream_id=$2",
-              [failed.turnId, `failure:${failed.turnId}`],
-            )
-          ).rows.map((row) => row.presentation);
-        await waitFor(async () => (await shown()).length === 1);
-        assert.equal((await shown())[0]?.type, undefined);
-        const turn = (
-          await db.pool.query('SELECT status,error,withdrawn FROM turns WHERE id=$1', [
-            failed.turnId,
-          ])
-        ).rows[0];
-        assert.deepEqual(turn, {
-          status: 'failed',
-          error: 'Synthetic output limit.',
-          withdrawn: false,
-        });
-      });
+      await t.test(
+        'a cut-off reply or invalid tool calls count as model failures without withdrawing the turn',
+        async () => {
+          dependencies.modelAlternative = () => 'Synthetic alternative connection.';
+          const previousPresenter = presentInterruption;
+          const presented: Array<Record<string, unknown>> = [];
+          presentInterruption = async (_threadId, input) => {
+            presented.push(input as Record<string, unknown>);
+            return 'Synthetic presenter text.';
+          };
+          try {
+            for (const [prompt, error, failureClass] of [
+              ['output limit fixture', 'Synthetic output limit.', 'output_limit'],
+              ['invalid tool calls fixture', 'Synthetic invalid tool calls.', 'invalid_tool_calls'],
+            ] as const) {
+              const drafts = (await db.pool.query('SELECT count(*) FROM feedback_drafts')).rows[0]
+                .count;
+              const failed = await thread.submitUserMessage(prompt);
+              await waitFor(settled(failed.turnId));
+              const shown = async () =>
+                (
+                  await db.pool.query(
+                    "SELECT text,presentation FROM messages WHERE turn_id=$1 AND role='assistant' AND stream_id=$2",
+                    [failed.turnId, `failure:${failed.turnId}`],
+                  )
+                ).rows;
+              await waitFor(async () => (await shown()).length === 1);
+              const [message] = await shown();
+              assert.equal(message.presentation, null);
+              assert.equal(message.text, 'Synthetic presenter text.');
+              assert.deepEqual(presented.at(-1), {
+                kind: 'failed',
+                error,
+                next: 'Synthetic alternative connection.',
+              });
+              assert.equal(
+                (await db.pool.query('SELECT count(*) FROM feedback_drafts')).rows[0].count,
+                drafts,
+              );
+              const turn = (
+                await db.pool.query('SELECT status,error,withdrawn FROM turns WHERE id=$1', [
+                  failed.turnId,
+                ])
+              ).rows[0];
+              assert.deepEqual(turn, { status: 'failed', error, withdrawn: false });
+              await waitFor(() =>
+                analyticsEvents.some(
+                  (event) =>
+                    event.event === 'turn_completed' &&
+                    event.properties.run_id === analyticsRuns.get(failed.turnId),
+                ),
+              );
+              const completed = analyticsEvents.find(
+                (event) =>
+                  event.event === 'turn_completed' &&
+                  event.properties.run_id === analyticsRuns.get(failed.turnId),
+              )!;
+              assert.equal(completed.properties.failure_reason, 'model');
+              assert.equal(completed.properties.failure_class, failureClass);
+            }
+          } finally {
+            presentInterruption = previousPresenter;
+            delete dependencies.modelAlternative;
+          }
+        },
+      );
 
       await t.test('an exhausted tool refusal reports the cause without a bug report', async () => {
         const drafts = (await db.pool.query('SELECT count(*) FROM feedback_drafts')).rows[0].count;
@@ -3894,11 +3962,26 @@ test(
         await waitFor(settled(chat.turnId));
         assert.deepEqual(taken.get(active.turnId), []);
         assert.equal(await turnStatus(active.turnId), 'succeeded');
+        const limitSchedule = randomUUID();
         const background = [
-          await thread.enqueueTurn('limit schedule fixture', {
-            source: 'schedule',
-            sourceId: `schedule:limit:${randomUUID()}:1`,
-          }),
+          await transaction(async (client) => {
+            await client.query(
+              `INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone,next_run_at)
+               VALUES($1,$2,'limit schedule fixture','limit schedule fixture','0 8 * * *','Europe/Lisbon',now()+interval '1 day')`,
+              [limitSchedule, ownerId],
+            );
+            const id = await thread.enqueueTurn('limit schedule fixture', {
+              source: 'schedule',
+              sourceId: `schedule:${limitSchedule}:${randomUUID()}`,
+              client,
+            });
+            await client.query(
+              `INSERT INTO schedule_runs(id,owner_id,schedule_id,schedule_revision,job_id,title,turn_id,scheduled_for,time_zone)
+               VALUES($1,$2,$3,0,$4,'limit schedule fixture',$5,now(),'Europe/Lisbon')`,
+              [randomUUID(), ownerId, limitSchedule, randomUUID(), id],
+            );
+            return id;
+          }, db.pool),
           await thread.enqueueTurn('limit event fixture', {
             source: 'event',
             sourceId: `notification:limit:${randomUUID()}`,
@@ -3931,6 +4014,42 @@ test(
         await waitFor(async () => (await notices(background[0]!)).length === 1);
         assert.deepEqual(await notices(background[0]!), [notice('“limit schedule fixture”')]);
         assert.deepEqual(await notices(background[1]!), []);
+        const tracks = async (turnId: string) =>
+          (
+            await db.pool.query(
+              "SELECT m.presentation,u.error FROM messages m JOIN turns u ON u.id=m.turn_id WHERE m.turn_id=$1 AND m.role='assistant'",
+              [turnId],
+            )
+          ).rows.map(({ presentation, error }) => ({
+            type: presentation?.type,
+            scheduleId: presentation?.scheduleId,
+            outcome: presentation?.outcome,
+            link: presentation?.link,
+            reason: presentation?.reason === error,
+          }));
+        assert.deepEqual(await tracks(background[0]!), [
+          {
+            type: 'schedule-run',
+            scheduleId: limitSchedule,
+            outcome: 'failed',
+            link: 'usage',
+            reason: true,
+          },
+        ]);
+        assert.deepEqual(
+          (await tracks(background[2]!)).map(({ type }) => type),
+          [undefined],
+        );
+        assert.equal(
+          (
+            await db.pool.query('SELECT model_failed FROM schedule_runs WHERE turn_id=$1', [
+              background[0],
+            ])
+          ).rows[0]?.model_failed,
+          false,
+        );
+        await db.pool.query('DELETE FROM schedule_runs WHERE schedule_id=$1', [limitSchedule]);
+        await db.pool.query('DELETE FROM schedules WHERE id=$1', [limitSchedule]);
         const taskSession = randomUUID();
         const taskMessage = await transaction(
           (client) =>
@@ -3956,6 +4075,122 @@ test(
         await waitFor(async () => (await notices(checkIn)).length === 1);
         assert.deepEqual(await notices(checkIn), [notice('“Synthetic check-in”')]);
       });
+
+      await t.test(
+        'a scheduled run that sends nothing still shows when it was due and what was skipped',
+        async (t) => {
+          await waitFor(settledThread);
+          const created: string[] = [];
+          t.after(async () => {
+            await db.pool.query('DELETE FROM schedule_runs WHERE schedule_id=ANY($1::uuid[])', [
+              created,
+            ]);
+            await db.pool.query('DELETE FROM schedules WHERE id=ANY($1::uuid[])', [created]);
+          });
+          const scheduled = (prompt: string, lateMinutes: number, skipped: unknown[] = []) =>
+            transaction(async (client) => {
+              const scheduleId = randomUUID();
+              created.push(scheduleId);
+              await client.query(
+                `INSERT INTO schedules(id,owner_id,title,prompt,cron,time_zone,next_run_at)
+                 VALUES($1,$2,$3,$3,'0 8 * * *','Europe/Lisbon',now()+interval '1 day')`,
+                [scheduleId, ownerId, prompt],
+              );
+              const id = await thread.enqueueTurn(prompt, {
+                source: 'schedule',
+                sourceId: `schedule:${scheduleId}:${randomUUID()}`,
+                background: true,
+                client,
+              });
+              await client.query(
+                `INSERT INTO schedule_runs(id,owner_id,schedule_id,schedule_revision,job_id,title,turn_id,scheduled_for,time_zone,skipped)
+                 VALUES($1,$2,$3,0,$4,$5,$6,now()-$7 * interval '1 minute','Europe/Lisbon',$8)`,
+                [
+                  randomUUID(),
+                  ownerId,
+                  scheduleId,
+                  randomUUID(),
+                  prompt,
+                  id,
+                  lateMinutes,
+                  JSON.stringify(skipped),
+                ],
+              );
+              return { id, scheduleId };
+            }, db.pool);
+          const shown = async (turnId: string) =>
+            (
+              await db.pool.query(
+                "SELECT text,presentation FROM messages WHERE turn_id=$1 AND role='assistant'",
+                [turnId],
+              )
+            ).rows as Array<{ text: string; presentation: Record<string, unknown> | null }>;
+          const missedAt = new Date(Date.now() - 60 * 60_000).toISOString();
+          const late = await scheduled('session-fixture-late-run', 72, [
+            { at: missedAt, reason: 'stopped' },
+          ]);
+          const afterSkips = await scheduled('session-fixture-after-skips-run', 0, [
+            { at: missedAt, reason: 'paused' },
+          ]);
+          const onTime = await scheduled('session-fixture-on-time-run', 0);
+          await waitFor(settled(late.id));
+          await waitFor(settled(afterSkips.id));
+          await waitFor(settled(onTime.id));
+          assert.equal(await turnStatus(late.id), 'succeeded');
+          const track = async (run: { id: string; scheduleId: string }) => {
+            const [notice, ...extra] = await shown(run.id);
+            assert.deepEqual(extra, []);
+            assert.equal(notice?.presentation?.scheduleId, run.scheduleId);
+            return {
+              type: notice?.presentation?.type,
+              outcome: notice?.presentation?.outcome,
+              late:
+                Date.parse(String(notice?.presentation?.startedAt)) -
+                  Date.parse(String(notice?.presentation?.dueAt)) >
+                600_000,
+              skipped: notice?.presentation?.skipped,
+              text: Boolean(notice?.text.trim()),
+            };
+          };
+          assert.deepEqual(await track(late), {
+            type: 'schedule-run',
+            outcome: 'ran',
+            late: true,
+            skipped: [{ at: missedAt, reason: 'stopped' }],
+            text: true,
+          });
+          assert.deepEqual(await track(afterSkips), {
+            type: 'schedule-run',
+            outcome: 'ran',
+            late: false,
+            skipped: [{ at: missedAt, reason: 'paused' }],
+            text: true,
+          });
+          assert.deepEqual(await shown(onTime.id), []);
+          const modelFailed = async (turnId: string) =>
+            (
+              await db.pool.query('SELECT model_failed FROM schedule_runs WHERE turn_id=$1', [
+                turnId,
+              ])
+            ).rows[0]?.model_failed;
+          assert.equal(await modelFailed(late.id), false);
+          const secret = 'sk-ant-SYNTHETICprivateFailure0123456789';
+          const failing = 'private schedule failure fixture';
+          modelErrors.set(failing, `Synthetic provider rejected the key ${secret}.`);
+          try {
+            const failed = await scheduled(failing, 72);
+            await waitFor(settled(failed.id));
+            await waitFor(async () => (await shown(failed.id)).length === 1);
+            const [message] = await shown(failed.id);
+            assert.equal(message?.presentation?.outcome, 'failed');
+            assert.ok(String(message?.presentation?.reason).includes('Synthetic provider'));
+            assert.doesNotMatch(JSON.stringify(message), /SYNTHETICprivateFailure/);
+            assert.equal(await modelFailed(failed.id), true);
+          } finally {
+            modelErrors.delete(failing);
+          }
+        },
+      );
 
       await t.test(
         'an uploaded attachment stays in the thread workspace for later turns',
@@ -4059,6 +4294,66 @@ test(
             await readFile(join(workspace, staged), 'utf8'),
             'synthetic attachment bytes',
           );
+        },
+      );
+
+      await t.test(
+        'an attachment reaches the model while the private computer is down',
+        async () => {
+          const pixel = Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5ZkAAAAASUVORK5CYII=',
+            'base64',
+          );
+          const photo = await storeArtifact(pixel, 'down.png', 'image/png');
+          const notes = await storeArtifact(
+            Buffer.from('synthetic notes'),
+            'down.txt',
+            'text/plain',
+          );
+          const reads = new Map<string, string>();
+          inspectObserver = async (context) => {
+            if (context.prompt === 'computer down fixture')
+              reads.set(
+                context.turnId,
+                Buffer.from(
+                  await context.readAttachment!(
+                    { id: photo.id, mimeType: photo.mimeType },
+                    1024,
+                    context.signal,
+                  ),
+                ).toString('base64'),
+              );
+            return undefined;
+          };
+          let available = false;
+          dependencies.writeArtifact = async () => {
+            throw new Error('Nod’s private computer is unavailable. Synthetic setup failure.');
+          };
+          dependencies.workspaceAvailable = () => available;
+          try {
+            const down = await thread.submitUserMessage('computer down fixture', [photo, notes]);
+            await waitFor(settled(down.turnId));
+            assert.equal(await turnStatus(down.turnId), 'succeeded');
+            assert.deepEqual(
+              ran(down.turnId)?.attachments.map(({ mimeType, workspaceFile }) => ({
+                mimeType,
+                workspaceFile,
+              })),
+              [
+                { mimeType: 'image/png', workspaceFile: undefined },
+                { mimeType: 'text/plain', workspaceFile: undefined },
+              ],
+            );
+            assert.equal(reads.get(down.turnId), pixel.toString('base64'));
+            available = true;
+            const failing = await thread.submitUserMessage('computer down fixture', [photo]);
+            await waitFor(settled(failing.turnId));
+            assert.equal(await turnStatus(failing.turnId), 'failed');
+          } finally {
+            inspectObserver = undefined;
+            delete dependencies.writeArtifact;
+            delete dependencies.workspaceAvailable;
+          }
         },
       );
 
@@ -6340,9 +6635,16 @@ test(
           await waitFor(() => planInputs.length === 1);
           assert.equal((await prepare()).statusCode, 202);
           const landing = () => request('POST', '/api/account/welcome', {});
-          assert.deepEqual((await request('GET', '/api/onboarding/introduction')).json(), {
-            messageId: null,
-          });
+          const beforeSetup = (
+            await db.pool.query('SELECT id FROM messages WHERE owner_id=$1', [ownerId])
+          ).rows.map((row) => row.id);
+          const firstMessages = () =>
+            db.pool.query(
+              `SELECT id,text,thread_id AS "threadId",turn_id AS "turnId",suggestions FROM messages
+               WHERE owner_id=$1 AND turn_id IS NULL AND NOT (id=ANY($2::uuid[]))
+               ORDER BY created_at,id`,
+              [ownerId, beforeSetup],
+            );
           assert.equal((await landing()).statusCode, 409);
           const complete = () => request('PATCH', '/api/account', { onboardingCompleted: true });
           for (const response of await Promise.all([complete(), complete(), complete()]))
@@ -6361,21 +6663,16 @@ test(
             input: {
               now: '2026-10-24T12:00:00+00:00',
               timeZone: 'UTC',
-              answers: [`Working on: a synthetic newsletter for ${ownerId}`],
+              answers: [
+                `Working on: a synthetic newsletter for ${ownerId}`,
+                'What they want off their plate first: Stay on top of email and Slack.',
+              ],
               apps: [{ slug: 'gmail', name: 'Gmail' }],
               sources: ['gmail', 'web'],
             },
           });
-          const introduction = (await request('GET', '/api/onboarding/introduction')).json();
-          assert.equal(typeof introduction.messageId, 'string');
-          const posted = await db.pool.query(
-            `SELECT id,text,thread_id AS "threadId",turn_id AS "turnId",suggestions FROM messages
-             WHERE owner_id=$1 AND turn_id IS NULL AND (suggestions IS NOT NULL OR id=$2)
-             ORDER BY created_at,id`,
-            [ownerId, introduction.messageId],
-          );
+          const posted = await firstMessages();
           assert.equal(posted.rowCount, 2);
-          assert.equal(posted.rows[0].id, introduction.messageId);
           assert.equal(posted.rows[0].suggestions, null);
           const { tasks } = posted.rows[1].suggestions;
           assert.deepEqual(
@@ -6387,17 +6684,14 @@ test(
             [
               ['Reply about the venue shortlist', 'gmail', 'now'],
               ['Watch for venue replies every morning', 'gmail', 'ongoing'],
-              ['Track synthetic newsletter sponsors every week', 'web', 'ongoing'],
-              ['Brief me on my day every morning', 'web', 'ongoing'],
-              ['Send me a recap every Friday', 'web', 'ongoing'],
-              ['Scan news in my field every Monday', 'web', 'ongoing'],
+              ['Summarize what needs my reply every evening', 'gmail', 'ongoing'],
             ],
           );
           assert.deepEqual(
             tasks.map((task: { origin?: string }) => task.origin),
-            ['learned', 'learned', 'learned', 'common', 'common', 'common'],
+            ['learned', 'learned', 'common'],
           );
-          assert.equal(new Set(tasks.map((task: { id: string }) => task.id)).size, 6);
+          assert.equal(new Set(tasks.map((task: { id: string }) => task.id)).size, 3);
           assert.equal(
             (
               await db.pool.query("SELECT 1 FROM messages WHERE owner_id=$1 AND role='user'", [
@@ -6415,18 +6709,9 @@ test(
           assert.equal((await request('GET', '/api/state')).json().planningTasks, false);
           await onboarding.complete('Alex');
           await onboarding.delivered();
-          assert.equal(
-            (
-              await db.pool.query(
-                'SELECT 1 FROM messages WHERE owner_id=$1 AND (suggestions IS NOT NULL OR id=$2)',
-                [ownerId, introduction.messageId],
-              )
-            ).rowCount,
-            2,
-          );
           assert.deepEqual(
-            (await request('GET', '/api/onboarding/introduction')).json(),
-            introduction,
+            (await firstMessages()).rows.map((row) => row.id),
+            posted.rows.map((row) => row.id),
           );
           await db.pool.query("UPDATE messages SET role='user' WHERE id=ANY($1::uuid[])", [
             existingOwnerMessages.rows.map((message) => message.id),
@@ -6496,6 +6781,10 @@ test(
               signal: closing.signal,
               answers: async () => [],
               telegram: async () => false,
+              connectable: async () => {
+                if (mode === 'unavailable') throw new Error('Synthetic catalog failure.');
+                return ['slack', 'linear', 'fixture-mcp'];
+              },
               mailCheck: async (emails) => {
                 if (mode === 'revoked_privacy') active.clear();
                 return emails.map(({ subject }) => subject === 'Verification code');
@@ -6616,6 +6905,10 @@ test(
                       from: 'no-reply@notion.so',
                       subject: 'Verification code',
                       body: 'Code 482913',
+                    },
+                    {
+                      from: 'Slack <notification@slack.com>',
+                      subject: 'Synthetic mention',
                     },
                     {
                       from: 'notifications@linear.app',
@@ -6764,23 +7057,37 @@ test(
               assert.ok(plannerBriefs.every((brief) => brief.source !== 'gmail'));
               assert.match(JSON.stringify(posted), /Juniper/);
               assert.doesNotMatch(JSON.stringify(posted), /binding-|connectionId|observations/);
-              assert.deepEqual(posted[0]!.suggestions.apps, ['linear', 'googlecalendar']);
-              assert.match(
-                posted[0]!.text,
-                /\nIf you want more ideas, just ask me\. You also get email from Linear and Google Calendar, so connecting them would help me find more\.$/,
+              const offered = mode === 'unavailable' ? undefined : ['linear'];
+              assert.deepEqual(posted[0]!.suggestions.apps, offered);
+              assert.equal(posted[0]!.text.split('\n').at(-1), moreIdeasLine(offered ?? []));
+              assert.match(posted[0]!.suggestions.intro, /slack.*fixture-mcp|fixture-mcp.*slack/);
+              assert.doesNotMatch(
+                JSON.stringify(posted),
+                /notifications?@|calendar-notification|Synthetic (?:issue|mention)/,
               );
-              assert.match(
-                posted[0]!.suggestions.intro,
-                /^I looked at your recent (?:slack and fixture-mcp|fixture-mcp and slack) and picked the first three ideas/,
-              );
-              assert.doesNotMatch(JSON.stringify(posted), /notifications@|Synthetic issue/);
               const cached = await db.pool.query(
                 'SELECT suggestions FROM onboarding_suggestions WHERE owner_id=$1',
                 [owner],
               );
               assert.doesNotMatch(JSON.stringify(cached.rows[0]?.suggestions), /owner@n8n\.io/);
+              assert.deepEqual(
+                new Set(cached.rows[0]?.suggestions.read),
+                new Set(['slack', 'fixture-mcp']),
+              );
             } else {
               if (['unknown', 'invalid', 'refused'].includes(mode)) assert.equal(calls.length, 0);
+              if (mode === 'refused') {
+                assert.equal(posted[0]!.suggestions.tasks[0].origin, 'learned');
+                assert.deepEqual(
+                  (
+                    await db.pool.query(
+                      'SELECT suggestions FROM onboarding_suggestions WHERE owner_id=$1',
+                      [owner],
+                    )
+                  ).rows[0].suggestions.read,
+                  [],
+                );
+              }
               if (
                 [
                   'unknown',
@@ -6829,6 +7136,7 @@ test(
               )
             ).rows;
           const before = await ownerCards(ownerId);
+          suggestionApps.set('synthetic-other-owner', []);
           const failing = onboardingFor('synthetic-other-owner');
           await failing.initialize();
           planAnswer = (owner) => {
@@ -6838,6 +7146,7 @@ test(
           const fallback = await failing.prepare();
           assert.deepEqual((planInputs.at(-1)!.input as { answers: string[] }).answers, [
             'Working on: a synthetic newsletter for synthetic-other-owner',
+            'What they want off their plate first: Stay on top of email and Slack, Take care of recurring tasks.',
           ]);
           await failing.complete('Sam');
           await failing.delivered();
@@ -6846,34 +7155,11 @@ test(
             (await ownerCards('synthetic-other-owner'))[0].suggestions.tasks.map(
               (task: { origin?: string }) => task.origin,
             ),
-            ['fixed', 'fixed', 'fixed', 'common', 'common'],
+            ['fixed', 'fixed', 'common'],
           );
-          const firstGreeting = (
-            await db.pool.query(
-              'SELECT greeting_message_id FROM onboarding_suggestions WHERE owner_id=$1',
-              [ownerId],
-            )
-          ).rows[0].greeting_message_id;
           assert.equal(
-            (await request('GET', '/api/onboarding/introduction')).json().messageId,
-            firstGreeting,
-          );
-          const otherGreeting = (
-            await db.pool.query(
-              'SELECT greeting_message_id FROM onboarding_suggestions WHERE owner_id=$1',
-              ['synthetic-other-owner'],
-            )
-          ).rows[0].greeting_message_id;
-          await db.pool.query(
-            'UPDATE onboarding_suggestions SET greeting_message_id=$2 WHERE owner_id=$1',
-            [ownerId, otherGreeting],
-          );
-          assert.deepEqual((await request('GET', '/api/onboarding/introduction')).json(), {
-            messageId: null,
-          });
-          await db.pool.query(
-            'UPDATE onboarding_suggestions SET greeting_message_id=$2 WHERE owner_id=$1',
-            [ownerId, firstGreeting],
+            (await ownerCards('synthetic-other-owner'))[0].suggestions.tasks[2].title,
+            'Send me a recap every Friday',
           );
           assert.deepEqual(
             (await ownerCards('synthetic-other-owner')).map((row) => row.suggestions.intro),
@@ -7005,6 +7291,298 @@ test(
             ],
           );
           planAnswer = () => null;
+        },
+      );
+
+      await t.test(
+        'a quiet new owner gets one next step from their own cards, once, and accepting it starts owner work',
+        async () => {
+          const { assertStartedByOwner } = await import('../src/server/owner-started.ts');
+          const { recentOwnerWords } = await import('../src/server/owner-instructions.ts');
+          await waitFor(settledThread);
+          const original = (await thread.activeThread()).id;
+          const saved = (
+            await db.pool.query('SELECT * FROM onboarding_suggestions WHERE owner_id=$1', [ownerId])
+          ).rows[0];
+          const connectionId = randomUUID();
+          const slack = {
+            connectionId,
+            slug: 'slack',
+            name: 'Slack',
+            status: 'connected',
+          } as Connection;
+          const gmail = {
+            connectionId: randomUUID(),
+            slug: 'gmail',
+            name: 'Gmail',
+            status: 'connected',
+          } as Connection;
+          let quiet = false;
+          let paused = false;
+          const offers = onboardingFor(ownerId, () => true, {
+            quiet: async () => quiet,
+            paused: async () => paused,
+            analytics: captureAnalytics,
+          });
+          const title = 'Draft replies to the Juniper workshop thread';
+          const cards = (tasks: Array<Record<string, string>>) => ({
+            intro: 'Choose a first task.',
+            tasks: tasks.map((task): Record<string, string> => ({ id: randomUUID(), ...task })),
+          });
+          const learned = cards([
+            {
+              kind: 'now',
+              title: 'Compare synthetic supplier quotes',
+              source: 'web',
+              origin: 'learned',
+            },
+            {
+              kind: 'now',
+              title: 'Reply in the Juniper channel',
+              source: 'slack',
+              origin: 'learned',
+            },
+            { kind: 'ongoing', title, source: 'slack', origin: 'learned' },
+            {
+              kind: 'ongoing',
+              title: 'Brief me on new email every morning',
+              source: 'gmail',
+              origin: 'fixed',
+            },
+          ]);
+          const generic = cards([
+            { kind: 'now', title: 'Draft replies waiting on me', source: 'gmail', origin: 'fixed' },
+            {
+              kind: 'ongoing',
+              title: 'Brief me on my day every morning',
+              source: 'web',
+              origin: 'common',
+            },
+            { kind: 'now', title: 'Plan the launch week', source: 'web', origin: 'learned' },
+          ]);
+          const offerMessages = async () =>
+            (
+              await db.pool.query(
+                "SELECT text,suggestions,turn_id FROM messages WHERE owner_id=$1 AND thread_id=$2 AND suggestions->>'offer'='true'",
+                [ownerId, (await thread.activeThread()).id],
+              )
+            ).rows;
+          const fresh = async (
+            suggestions: object,
+            first = 'Synthetic first request',
+            read = ['slack'],
+          ) => {
+            await waitFor(settledThread);
+            await db.pool.query(
+              'UPDATE threads SET archived_at=now() WHERE owner_id=$1 AND archived_at IS NULL',
+              [ownerId],
+            );
+            const threadId = (await thread.activeThread()).id;
+            await db.pool.query(
+              `INSERT INTO onboarding_suggestions(owner_id,suggestions,greeted_at,posted_at) VALUES($1,$2,now(),now())
+               ON CONFLICT(owner_id) DO UPDATE SET suggestions=EXCLUDED.suggestions,posted_at=now(),offered_at=NULL,offer_message_id=NULL,offer_answered_at=NULL`,
+              [
+                ownerId,
+                JSON.stringify({
+                  intro: 'Prepared',
+                  tasks: [],
+                  accounts: [slack, gmail].map((app) => ({
+                    connectionId: app.connectionId,
+                    binding: app.connectionId,
+                    slug: app.slug,
+                    name: app.name,
+                  })),
+                  read,
+                }),
+              ],
+            );
+            await db.pool.query(
+              "INSERT INTO messages(id,owner_id,role,text,thread_id,suggestions) VALUES($1,$2,'assistant','Cards',$3,$4)",
+              [randomUUID(), ownerId, threadId, JSON.stringify(suggestions)],
+            );
+            const sent =
+              first === '/clear'
+                ? await thread.clearChatContext(threadId, randomUUID())
+                : await thread.submitUserMessage(first);
+            await waitFor(settled(sent.turnId));
+            assert.equal(await turnStatus(sent.turnId), 'succeeded');
+            return sent;
+          };
+          const quietFor = (turnId: string, age = '3 minutes') =>
+            db.pool.query(`UPDATE turns SET finished_at=now()-interval '${age}' WHERE id=$1`, [
+              turnId,
+            ]);
+          suggestionApps.set(ownerId, [slack, gmail]);
+          try {
+            for (const mode of [
+              'wrote_again',
+              'started_card',
+              'cleared',
+              'nothing_prepared',
+              'unread_source',
+              'disconnected',
+              'telegram',
+            ]) {
+              const first = await fresh(
+                mode === 'nothing_prepared' ? generic : learned,
+                mode === 'started_card' ? title : mode === 'cleared' ? '/clear' : undefined,
+                mode === 'unread_source' ? ['gmail'] : undefined,
+              );
+              await quietFor(first.turnId);
+              if (mode === 'wrote_again') {
+                const again = await thread.submitUserMessage('Synthetic second request');
+                await waitFor(settled(again.turnId));
+                await quietFor(again.turnId);
+              }
+              if (mode === 'telegram')
+                await db.pool.query("UPDATE turns SET channel='telegram' WHERE id=$1", [
+                  first.turnId,
+                ]);
+              suggestionApps.set(ownerId, mode === 'disconnected' ? [gmail] : [slack, gmail]);
+              await offers.offer();
+              assert.deepEqual(await offerMessages(), [], mode);
+            }
+            suggestionApps.set(ownerId, [slack, gmail]);
+            const first = await fresh(learned);
+            const eventsBefore = analyticsEvents.length;
+            await offers.offer();
+            assert.deepEqual(await offerMessages(), []);
+            await quietFor(first.turnId, '25 hours');
+            await offers.offer();
+            assert.deepEqual(await offerMessages(), []);
+            await quietFor(first.turnId);
+            quiet = true;
+            await offers.offer();
+            quiet = false;
+            paused = true;
+            await offers.offer();
+            paused = false;
+            for (const status of ['queued', 'running', 'waiting']) {
+              const busy = randomUUID();
+              await db.pool.query(
+                "INSERT INTO turns(id,owner_id,thread_id,source,prompt,status,background,start_after) VALUES($1,$2,$3,'schedule','Synthetic schedule',$4,true,now()+interval '1 hour')",
+                [busy, ownerId, first.threadId, status],
+              );
+              await offers.offer();
+              await db.pool.query('DELETE FROM turns WHERE id=$1', [busy]);
+              assert.deepEqual(await offerMessages(), [], status);
+            }
+            const child = randomUUID();
+            const task = randomUUID();
+            await db.pool.query(
+              "INSERT INTO turns(id,owner_id,thread_id,source,prompt,status,background,parent_turn_id,finished_at) VALUES($1,$2,$3,'task','Synthetic task','succeeded',true,$4,now()-interval '1 minute')",
+              [child, ownerId, first.threadId, first.turnId],
+            );
+            await offers.offer();
+            assert.deepEqual(await offerMessages(), []);
+            await quietFor(child);
+            await db.pool.query(
+              "INSERT INTO tasks(id,owner_id,turn_id,title,done_when,now_text) VALUES($1,$2,$3,'Synthetic task','Synthetic result','Working')",
+              [task, ownerId, child],
+            );
+            await offers.offer();
+            await db.pool.query('DELETE FROM tasks WHERE id=$1', [task]);
+            await db.pool.query('DELETE FROM turns WHERE id=$1', [child]);
+            assert.deepEqual(await offerMessages(), []);
+            const turnsBefore = (
+              await db.pool.query('SELECT count(*)::int AS count FROM turns WHERE owner_id=$1', [
+                ownerId,
+              ])
+            ).rows[0].count;
+            await offers.offer();
+            await offers.offer();
+            const offered = await offerMessages();
+            assert.equal(offered.length, 1);
+            assert.equal(offered[0].turn_id, null);
+            assert.equal(offered[0].suggestions.offer, true);
+            assert.deepEqual(
+              offered[0].suggestions.tasks.map((task: { title: string }) => task.title),
+              [title],
+            );
+            assert.match(offered[0].text, /Slack/);
+            assert.equal(
+              (
+                await db.pool.query('SELECT count(*)::int AS count FROM turns WHERE owner_id=$1', [
+                  ownerId,
+                ])
+              ).rows[0].count,
+              turnsBefore,
+            );
+            const offerEvents = () =>
+              analyticsEvents
+                .slice(eventsBefore)
+                .filter(({ event }) => event.startsWith('onboarding_offer_'))
+                .map(({ event, properties }) => ({ event, properties }));
+            assert.equal(offerEvents().length, 1);
+            assert.equal(offerEvents()[0]!.event, 'onboarding_offer_sent');
+            assert.equal(offerEvents()[0]!.properties.kind, 'ongoing');
+            assert.doesNotMatch(JSON.stringify(offerEvents()), /Juniper|slack/i);
+
+            const accepted = await thread.submitUserMessage(title);
+            await waitFor(settled(accepted.turnId));
+            assert.equal(
+              await assertStartedByOwner(db.pool, ownerId, accepted, 'Not started by the owner.'),
+              accepted.turnId,
+            );
+            await offers.offer();
+            await offers.offer();
+            assert.equal((await offerMessages()).length, 1);
+            assert.deepEqual(
+              offerEvents().map(({ event, properties }) => [event, properties.started]),
+              [
+                ['onboarding_offer_sent', undefined],
+                ['onboarding_offer_answered', true],
+              ],
+            );
+
+            const second = await fresh({
+              ...learned,
+              tasks: learned.tasks.filter((task) => task.title !== title),
+            });
+            await quietFor(second.turnId);
+            await offers.offer();
+            assert.deepEqual(
+              (await offerMessages()).map((message) =>
+                message.suggestions.tasks.map((task: { title: string }) => task.title),
+              ),
+              [['Reply in the Juniper channel']],
+            );
+            const typed = await thread.submitUserMessage('Yes');
+            await waitFor(settled(typed.turnId));
+            const { words } = await recentOwnerWords(db.pool, ownerId, second.threadId, [
+              typed.messageId,
+            ]);
+            const yes = words.userMessages.find((message) => message.id === typed.messageId);
+            assert.equal(yes?.text, 'Yes');
+            assert.equal(yes?.replyTo, undefined);
+            await offers.offer();
+            assert.deepEqual(
+              offerEvents().map(({ event, properties }) => [
+                event,
+                properties.kind ?? properties.started,
+              ]),
+              [
+                ['onboarding_offer_sent', 'ongoing'],
+                ['onboarding_offer_answered', true],
+                ['onboarding_offer_sent', 'immediate'],
+                ['onboarding_offer_answered', false],
+              ],
+            );
+          } finally {
+            suggestionApps.delete(ownerId);
+            await waitFor(settledThread);
+            await db.pool.query(
+              'UPDATE threads SET archived_at=now() WHERE owner_id=$1 AND archived_at IS NULL',
+              [ownerId],
+            );
+            await db.pool.query('UPDATE threads SET archived_at=NULL WHERE id=$1', [original]);
+            await db.pool.query('DELETE FROM onboarding_suggestions WHERE owner_id=$1', [ownerId]);
+            if (saved)
+              await db.pool.query(
+                'INSERT INTO onboarding_suggestions SELECT * FROM json_populate_record(NULL::onboarding_suggestions,$1)',
+                [JSON.stringify(saved)],
+              );
+          }
         },
       );
 
@@ -14557,6 +15135,13 @@ test('a web search label keeps a known secret out even when operators or quotes 
   );
   assert.deepEqual(label, { detail: 'forecast' });
   assert.doesNotMatch(JSON.stringify(label), /alpha|beta/);
+  for (const emoji of ['🎉', '👨‍👩‍👧', '🇵🇹'])
+    assert.deepEqual(
+      webTarget('web_search', { query: `${'x'.repeat(38)}${emoji} party` }, String),
+      {
+        detail: `${'x'.repeat(38)}${emoji}…`,
+      },
+    );
 });
 
 test(
@@ -15059,7 +15644,7 @@ test(
       const { createCardInteractions } = await import('../src/server/card-interactions.ts');
       await pool.query(`
         CREATE TABLE threads(id uuid PRIMARY KEY, owner_id text NOT NULL);
-        CREATE TABLE turns(id uuid PRIMARY KEY, owner_id text NOT NULL);
+        CREATE TABLE turns(id uuid PRIMARY KEY, owner_id text NOT NULL, status text NOT NULL DEFAULT 'waiting', waiting_reason text, finished_at timestamptz);
         CREATE TABLE messages(id uuid PRIMARY KEY, owner_id text NOT NULL);
         CREATE TABLE tasks(id uuid PRIMARY KEY, owner_id text NOT NULL, revision integer NOT NULL DEFAULT 1);
         CREATE TABLE card_offers (
@@ -15145,6 +15730,35 @@ test(
       const expiredResult = await store.selectInteraction(pool, expiredId, ['opt-x']);
       assert.equal(expiredResult.ok, false);
       assert.equal(expiredResult.code, 'expired');
+
+      const waitingTurnId = randomUUID();
+      await pool.query(
+        `INSERT INTO turns(id,owner_id,status,waiting_reason)
+         VALUES($1,$2,'waiting','question')`,
+        [waitingTurnId, owner],
+      );
+      const dismissId = await store.openInteraction(pool, {
+        threadId,
+        messageId: messageId3,
+        turnId: waitingTurnId,
+        sessionId: taskId,
+        options: [
+          { id: 'opt-d1', label: 'Draft 1' },
+          { id: 'opt-d2', label: 'Draft 2' },
+        ],
+        multiple: true,
+      });
+      const dismissed = await store.cancelInteraction(pool, dismissId);
+      assert.equal(dismissed.ok, true);
+      assert.equal(dismissed.alreadyCancelled, false);
+      assert.equal(dismissed.interaction.status, 'cancelled');
+      const dismissedAgain = await store.cancelInteraction(pool, dismissId);
+      assert.equal(dismissedAgain.ok, true);
+      assert.equal(dismissedAgain.alreadyCancelled, true);
+      const afterDismiss = await store.selectInteraction(pool, dismissId, ['opt-d1']);
+      assert.equal(afterDismiss.ok, false);
+      assert.equal(afterDismiss.code, 'closed');
+      assert.equal(afterDismiss.status, 'cancelled');
     } finally {
       await pool.end();
       await admin.query(`DROP SCHEMA ${schema} CASCADE`);

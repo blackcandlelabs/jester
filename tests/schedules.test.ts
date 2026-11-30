@@ -7,6 +7,7 @@ import type { Job } from 'pg-boss';
 import { z } from 'zod';
 import type { InboundMessage, MessagingTransport } from '../src/ports/messaging.ts';
 import type {
+  PhoneOffer,
   Schedule,
   ScheduleHistory,
   ScheduleRun,
@@ -46,6 +47,7 @@ test(
     const thread = await import('../src/server/thread.ts');
     const { createChannels } = await import('../src/server/channels.ts');
     const { turnOrigin } = await import('../src/server/approvals.ts');
+    const { createPhoneOffer } = await import('../src/server/phone-offer.ts');
     const ownerId = 'local-development';
     let clock = new Date('2035-10-26T12:00:00.000Z');
     type Data = { scheduleId: string; revision: number; scheduledFor: string };
@@ -57,7 +59,20 @@ test(
     let watchPolls = 0;
     let modelPaused = false;
     const clearedBrowsers: string[] = [];
+    let phoneChannels = [{ provider: 'telegram', status: 'configured', ownerLinked: true }];
+    let phoneStatusFails = false;
+    const phoneOffer = createPhoneOffer({
+      pool: db.pool,
+      ownerId,
+      channels: async (client) => {
+        if (phoneStatusFails)
+          await client.query('SELECT synthetic_missing_column FROM preferences');
+        return phoneChannels;
+      },
+      refresh() {},
+    });
     const personal = createPersonalService({
+      phoneOffer,
       pool: db.pool,
       ownerId: 'local-development',
       scheduler: thread.boss,
@@ -89,6 +104,7 @@ test(
         .send({ error: value.message });
     });
     personal.registerRoutes(app);
+    phoneOffer.registerRoutes(app);
     const tasks = createTasks({ pool: db.pool, ownerId });
     tasks.registerRoutes(app);
     const request = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown) =>
@@ -535,7 +551,12 @@ test(
           assert.deepEqual(await saved(schedule.id), {
             ...schedule,
             lastRun: run,
-            activeRun: { turnId: run!.turnId, status: 'queued', questionMessageId: null },
+            activeRun: {
+              runId: run!.id,
+              turnId: run!.turnId,
+              status: 'queued',
+              questionMessageId: null,
+            },
           });
           assert.equal((await jobFor(schedule.id)).id, job.id);
           assert.equal((await runNow(schedule)).statusCode, 409);
@@ -1532,6 +1553,7 @@ test(
             return (await runs(schedule.id)).map((run) => run.turnId);
           };
           const [first] = await fire();
+          const runId = (await runs(schedule.id))[0]!.id;
           await question(first!, 'Checking the synthetic account report.');
           const firstQuestion = await question(first!, 'May I use the synthetic saved login?');
           assert.deepEqual(await fire(), [first]);
@@ -1544,6 +1566,7 @@ test(
             if (status === 'running') assert.deepEqual(await fire(), [first]);
             assert.equal((await runNow(schedule)).statusCode, 409);
             assert.deepEqual(await active(), {
+              runId,
               turnId: first,
               status,
               questionMessageId: status === 'waiting' ? firstQuestion : null,
@@ -1562,6 +1585,7 @@ test(
               [resumed, status],
             );
             assert.deepEqual(await active(), {
+              runId,
               turnId: resumed,
               status,
               questionMessageId: status === 'waiting' ? resumedQuestion : null,
@@ -1588,6 +1612,7 @@ test(
           assert.equal((await active())?.questionMessageId, resumedQuestion);
           await db.pool.query('UPDATE messages SET hidden_at=now() WHERE id=$1', [resumedQuestion]);
           assert.deepEqual(await active(), {
+            runId,
             turnId: resumed,
             status: 'waiting',
             questionMessageId: null,
@@ -1800,7 +1825,7 @@ test(
         },
       );
       await t.test(
-        'a recurring schedule skips planned fires while its model is paused, while Run now and one-time runs still start',
+        'a recurring schedule runs once to report its paused model, then skips planned fires while Run now and one-time runs still start',
         async () => {
           const before = clock;
           const schedule = await create({ cron: '*/15 * * * *' });
@@ -1810,13 +1835,28 @@ test(
             await deliver([job]);
             return (await runs(schedule.id)).length;
           };
+          const settle = async (status: string, modelFailed = false) => {
+            const [latest] = await runs(schedule.id);
+            await db.pool.query('UPDATE turns SET status=$2 WHERE id=$1', [latest!.turnId, status]);
+            await db.pool.query('UPDATE schedule_runs SET model_failed=$2 WHERE turn_id=$1', [
+              latest!.turnId,
+              modelFailed,
+            ]);
+          };
           modelPaused = true;
           try {
-            assert.equal(await fire(), 0);
-            assert.equal(await fire(), 0);
+            assert.equal(await fire(), 1);
+            await settle('failed', true);
+            assert.equal(await fire(), 1);
+            modelPaused = false;
+            assert.equal(await fire(), 2);
+            await settle('failed', true);
+            modelPaused = true;
+            assert.equal(await fire(), 2);
+            assert.equal(await fire(), 2);
             const manual = await runNow(await saved(schedule.id));
             assert.equal(manual.statusCode, 200, manual.body);
-            assert.equal((await runs(schedule.id)).length, 1);
+            assert.equal((await runs(schedule.id)).length, 3);
             assert.deepEqual(
               (
                 await db.pool.query('SELECT skipped FROM schedule_runs WHERE turn_id=$1', [
@@ -1825,9 +1865,12 @@ test(
               ).rows[0].skipped.map((skip: { reason: string }) => skip.reason),
               ['paused', 'paused'],
             );
-            await db.pool.query("UPDATE turns SET status='succeeded' WHERE id=$1", [
-              manual.json().turnId,
-            ]);
+            await settle('succeeded');
+            assert.equal(await fire(), 4);
+            await settle('failed');
+            assert.equal(await fire(), 5);
+            await settle('failed', true);
+            assert.equal(await fire(), 5);
             const once = await create({
               kind: 'once',
               runAt: new Date(clock.getTime() + 60_000).toISOString(),
@@ -1840,7 +1883,8 @@ test(
           } finally {
             modelPaused = false;
           }
-          assert.equal(await fire(), 2);
+          assert.equal(await fire(), 6);
+          await settle('succeeded');
           await request('DELETE', `/api/schedules/${schedule.id}`);
           clock = before;
         },
@@ -1849,10 +1893,17 @@ test(
         const before = clock;
         const schedule = await create({ cron: '*/15 * * * *' });
         modelPaused = true;
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < 3; i++) {
           const job = await jobFor(schedule.id);
           clock = new Date(job.data.scheduledFor);
           await deliver([job]);
+          if (i === 0) {
+            const [run] = await runs(schedule.id);
+            await db.pool.query("UPDATE turns SET status='failed' WHERE id=$1", [run!.turnId]);
+            await db.pool.query('UPDATE schedule_runs SET model_failed=true WHERE turn_id=$1', [
+              run!.turnId,
+            ]);
+          }
         }
         modelPaused = false;
         const next = (await jobFor(schedule.id)).data.scheduledFor;
@@ -2060,6 +2111,135 @@ test(
       );
       channels = await connect();
       const origin = await receive('Remind me in a minute.');
+
+      await t.test('new schedules offer a phone channel until connected or declined', async () => {
+        const job = (title: string) => ({
+          title,
+          prompt: `Send the ${title.toLowerCase()}.`,
+          kind: 'once',
+          runAt: new Date(clock.getTime() + 60_000).toISOString(),
+          timeZone: 'Europe/Lisbon',
+        });
+        const created: string[] = [];
+        const from = (turnId: string) => ({ turnId, sourceMessageId: origin.sourceMessageId });
+        const save = async (turnId: string, title: string) => {
+          const schedule = (await manageRouted(
+            'schedule_create',
+            job(title),
+            from(turnId),
+          )) as Schedule & { existing?: boolean };
+          created.push(schedule.id);
+          return schedule;
+        };
+        const offered = async () =>
+          (
+            await db.pool.query('SELECT phone_offer_turn FROM preferences WHERE owner_id=$1', [
+              ownerId,
+            ])
+          ).rows[0]?.phone_offer_turn ?? null;
+        const answer = async (choice: string) => {
+          const response = await request('POST', '/api/phone-offer', { choice });
+          assert.equal(response.statusCode, 200, response.body);
+        };
+        const form = async (title: string) => {
+          const response = await request('POST', '/api/schedules', {
+            ...job(title),
+            kind: 'recurring',
+            runAt: undefined,
+            cron: '0 9 * * *',
+          });
+          assert.equal(response.statusCode, 200, response.body);
+          const body = response.json<Schedule & { phoneOffer?: PhoneOffer }>();
+          created.push(body.id);
+          return body.phoneOffer;
+        };
+        const linked = phoneChannels;
+        const unlinked = [
+          { provider: 'telegram', status: 'setup_required', ownerLinked: false },
+          {
+            provider: 'whatsapp',
+            status: 'setup_required',
+            ownerLinked: false,
+            available: false,
+          },
+        ];
+        const providers = ['telegram', 'whatsapp'];
+        try {
+          phoneChannels = unlinked;
+          const approved = await thread.enqueueTurn('Synthetic approved action.', {
+            source: 'resume',
+            parentTurnId: origin.turnId,
+          });
+          await save(approved, 'Phone offer reminder');
+          assert.equal(await offered(), approved);
+          assert.deepEqual(await phoneOffer.pending(), { turnId: approved, channels: providers });
+          await answer('telegram');
+          assert.equal(await phoneOffer.pending(), undefined);
+          assert.equal((await save(origin.turnId, 'Phone offer reminder')).existing, true);
+          await manageRouted(
+            'schedule_update',
+            { id: created[0], title: 'Renamed phone offer reminder' },
+            from(origin.turnId),
+          );
+          assert.equal(await offered(), null);
+          for (const quiet of [
+            await thread.enqueueTurn('Synthetic background work.', {
+              source: 'resume',
+              parentTurnId: origin.turnId,
+              background: true,
+            }),
+            await thread.enqueueTurn('Synthetic scheduled run.', {
+              source: 'schedule',
+              background: false,
+            }),
+          ]) {
+            await save(quiet, `Quiet reminder ${created.length}`);
+            assert.equal(await offered(), null);
+          }
+          assert.deepEqual(await form('Form reminder'), { channels: providers });
+          phoneChannels = [unlinked[0]!, { ...linked[0]!, provider: 'whatsapp' }];
+          await save(origin.turnId, 'Connected reminder');
+          assert.equal(await offered(), null);
+          assert.equal(await form('Connected form reminder'), undefined);
+          phoneChannels = unlinked;
+          phoneStatusFails = true;
+          await save(origin.turnId, 'Unchecked reminder');
+          assert.equal(await offered(), null);
+          assert.equal(await form('Unchecked form reminder'), undefined);
+          phoneStatusFails = false;
+          await save(origin.turnId, 'Second phone offer reminder');
+          assert.equal(await offered(), origin.turnId);
+          phoneStatusFails = true;
+          assert.equal(await phoneOffer.pending(), undefined);
+          assert.equal(await offered(), origin.turnId);
+          phoneStatusFails = false;
+          assert.deepEqual(await phoneOffer.pending(), {
+            turnId: origin.turnId,
+            channels: providers,
+          });
+          phoneChannels = linked;
+          assert.equal(await phoneOffer.pending(), undefined);
+          assert.equal(await offered(), null);
+          phoneChannels = unlinked;
+          assert.equal(await phoneOffer.pending(), undefined);
+          await save(origin.turnId, 'Third phone offer reminder');
+          assert.equal(await offered(), origin.turnId);
+          await answer('not_now');
+          assert.equal(await offered(), null);
+          await save(origin.turnId, 'Declined reminder');
+          assert.equal(await offered(), null);
+          assert.equal(await phoneOffer.pending(), undefined);
+          assert.equal(await form('Declined form reminder'), undefined);
+          assert.equal(
+            (await request('POST', '/api/phone-offer', { choice: 'sms' })).statusCode,
+            400,
+          );
+        } finally {
+          phoneStatusFails = false;
+          phoneChannels = linked;
+          for (const id of new Set(created)) await request('DELETE', `/api/schedules/${id}`);
+        }
+      });
 
       await t.test(
         'scheduled runs start in the chat app the owner used last and keep their instruction',
@@ -2994,7 +3174,12 @@ test('waiting scheduled runs open their pending question without starting anothe
       schedule = {
         ...schedule,
         lastRun: queued,
-        activeRun: { turnId: queued.turnId, status: 'queued', questionMessageId: null },
+        activeRun: {
+          runId: queued.id,
+          turnId: queued.turnId,
+          status: 'queued',
+          questionMessageId: null,
+        },
       };
       history = { runs: [queued, completed], nextCursor: null };
       return Response.json({ turnId: queued.turnId, activeRun: schedule.activeRun });
@@ -3036,7 +3221,12 @@ test('waiting scheduled runs open their pending question without starting anothe
   schedule = {
     ...schedule,
     lastRun: waiting,
-    activeRun: { turnId: waiting.turnId, status: 'waiting', questionMessageId: questionId },
+    activeRun: {
+      runId: waiting.id,
+      turnId: waiting.turnId,
+      status: 'waiting',
+      questionMessageId: questionId,
+    },
   };
   history = { runs: [waiting, completed], nextCursor: null };
   await act(async () => {
@@ -3063,7 +3253,12 @@ test('waiting scheduled runs open their pending question without starting anothe
   const resumedQuestionId = randomUUID();
   schedule = {
     ...schedule,
-    activeRun: { turnId: randomUUID(), status: 'waiting', questionMessageId: resumedQuestionId },
+    activeRun: {
+      runId: waiting.id,
+      turnId: randomUUID(),
+      status: 'waiting',
+      questionMessageId: resumedQuestionId,
+    },
   };
   await act(async () => pageDataCache.refresh('/api/schedules', true));
   const resumedInput = dom.window.document.querySelector<HTMLButtonElement>(
@@ -3076,7 +3271,7 @@ test('waiting scheduled runs open their pending question without starting anothe
   for (const status of ['queued', 'running', 'waiting'] as const) {
     schedule = {
       ...schedule,
-      activeRun: { turnId: schedule.activeRun!.turnId, status, questionMessageId: null },
+      activeRun: { ...schedule.activeRun!, status, questionMessageId: null },
     };
     await act(async () => pageDataCache.refresh('/api/schedules', true));
     const button = dom.window.document.querySelector<HTMLButtonElement>(
@@ -3135,7 +3330,12 @@ test('waiting scheduled runs open their pending question without starting anothe
   assert.deepEqual(mutations, expectedMutations);
   schedule = {
     ...schedule,
-    activeRun: { turnId: randomUUID(), status: 'running', questionMessageId: null },
+    activeRun: {
+      runId: randomUUID(),
+      turnId: randomUUID(),
+      status: 'running',
+      questionMessageId: null,
+    },
   };
   await act(async () => pageDataCache.refresh('/api/schedules', true));
 
@@ -3152,7 +3352,12 @@ test('waiting scheduled runs open their pending question without starting anothe
   const nextTurnId = randomUUID();
   schedule = {
     ...schedule,
-    activeRun: { turnId: nextTurnId, status: 'queued', questionMessageId: null },
+    activeRun: {
+      runId: randomUUID(),
+      turnId: nextTurnId,
+      status: 'queued',
+      questionMessageId: null,
+    },
   };
   await act(async () => pageDataCache.refresh('/api/schedules', true));
   await act(async () => stopButton.click());
@@ -3215,7 +3420,12 @@ test('waiting scheduled runs open their pending question without starting anothe
     ...oneTime,
     enabled: false,
     nextRun: null,
-    activeRun: { turnId: randomUUID(), status: 'running', questionMessageId: null },
+    activeRun: {
+      runId: randomUUID(),
+      turnId: randomUUID(),
+      status: 'running',
+      questionMessageId: null,
+    },
   };
   await act(async () => pageDataCache.refresh('/api/schedules', true));
   const inactive = dom.window.document.querySelector<HTMLDetailsElement>(
