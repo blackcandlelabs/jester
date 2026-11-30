@@ -106,6 +106,11 @@ export function createMatrixApi(options: {
   const request = options.request ?? fetch;
   let transaction = 0;
   const txn = () => 'nod-' + Date.now().toString(36) + '-' + (transaction++).toString(36);
+  const redactToken = (value: string) => {
+    const token = options.accessToken;
+    if (!token) return value;
+    return value.split(token).join('[redacted]').split(encodeURIComponent(token)).join('[redacted]');
+  };
   async function call(
     method: string,
     path: string,
@@ -123,9 +128,10 @@ export function createMatrixApi(options: {
     });
     if (!response.ok) {
       const parsed = jsonObject(await response.text().catch(() => ''));
-      const errcode = typeof parsed.errcode === 'string' ? parsed.errcode.slice(0, 64) : undefined;
-      const reason =
-        typeof parsed.error === 'string' ? parsed.error.slice(0, 200) : response.statusText || 'request failed';
+      const errcode = typeof parsed.errcode === 'string' ? redactToken(parsed.errcode).slice(0, 64) : undefined;
+      const reason = redactToken(
+        typeof parsed.error === 'string' ? parsed.error.slice(0, 400) : response.statusText || 'request failed',
+      ).slice(0, 200);
       throw new MatrixRequestError(response.status, path.split('?')[0]!, errcode, reason);
     }
     if (response.status === 204) return undefined;
