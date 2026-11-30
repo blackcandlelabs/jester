@@ -158,6 +158,8 @@ export function createMatrixTransport(options: {
         if (since === undefined) since = await options.cursor.read();
         if (since === undefined) {
           const baseline = await api.sync({ timeoutMs: 0, signal: lifetime.signal });
+          for (const roomId of Object.keys(baseline.rooms?.invite ?? {}))
+            if (allowed.has(roomId)) await api.join(roomId);
           for (const roomId of Object.keys(baseline.rooms?.join ?? {})) {
             if (!allowed.has(roomId)) continue;
             for (const event of baseline.rooms?.join?.[roomId]?.timeline?.events ?? [])
@@ -168,6 +170,8 @@ export function createMatrixTransport(options: {
           continue;
         }
         const answer = await api.sync({ since, timeoutMs: syncTimeoutMs, signal: lifetime.signal });
+        for (const roomId of Object.keys(answer.rooms?.invite ?? {}))
+          if (allowed.has(roomId)) await api.join(roomId);
         const events: Array<{ roomId: string; event: MatrixSyncEvent }> = [];
         for (const [roomId, room] of Object.entries(answer.rooms?.join ?? {})) {
           if (!allowed.has(roomId)) continue;

@@ -86,6 +86,7 @@ export interface MatrixSyncResponse {
       string,
       { timeline?: { events?: MatrixSyncEvent[]; limited?: boolean; prev_batch?: string } }
     >;
+    invite?: Record<string, unknown>;
   };
 }
 
@@ -139,6 +140,9 @@ export function createMatrixApi(options: {
   }
   const rooms = '/_matrix/client/v3/rooms/';
   return {
+    async join(roomId: string, signal?: AbortSignal) {
+      await call('POST', rooms + encodeURIComponent(roomId) + '/join', {}, signal);
+    },
     async whoami(signal?: AbortSignal) {
       const answer = (await call('GET', '/_matrix/client/v3/account/whoami', undefined, signal)) as { user_id?: unknown };
       return typeof answer.user_id === 'string' ? answer.user_id : undefined;
