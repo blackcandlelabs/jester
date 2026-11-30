@@ -486,7 +486,7 @@ export function createDefaultAdapters(
       if (models.hasApiKey('opencode-go')) {
         const key = await models.apiKey('opencode-go');
         if (!key) throw new Error('The trust model connection is unavailable.');
-        return { provider: 'opencode', key, model: 'jev-1.14' };
+        return { provider: 'opencode-go', key, model: 'jev-1.14' };
       }
       let routerKey: string | undefined;
       let available: Set<string> | undefined;
