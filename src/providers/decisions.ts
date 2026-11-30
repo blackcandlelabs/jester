@@ -215,8 +215,7 @@ export function createDecisionModel(options: {
       const priced =
         model === service.model ||
         (connection.provider === 'typesafe' && model === 'jev-1.14.0') ||
-        (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14') ||
-        (connection.provider === 'opencode-go' && model === 'jev-1.14');
+        (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14');
       const id = crypto.randomUUID();
       let usage: z.infer<typeof usageSchema> | undefined;
       let status: 'succeeded' | 'failed' | 'cancelled' = 'failed';
