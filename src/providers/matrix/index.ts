@@ -272,8 +272,11 @@ export function createMatrixTransport(options: {
         : undefined;
       const text = failure ? input.text + '\n\n' + failure : input.text;
       const ids: string[] = [];
-      for (const part of chunkText(text, messageLimit)) {
-        ids.push(await api.send(input.threadId, 'm.room.message', { msgtype: 'm.text', body: part }));
+      for (const [index, part] of chunkText(text, messageLimit).entries()) {
+        const content: Record<string, unknown> = { msgtype: 'm.text', body: part };
+        if (index === 0 && input.replyToMessageId)
+          content['m.relates_to'] = { 'm.in_reply_to': { event_id: input.replyToMessageId } };
+        ids.push(await api.send(input.threadId, 'm.room.message', content));
       }
       const id = ids[ids.length - 1] ?? '';
       return ids.length > 1 ? { id, ids } : { id };
