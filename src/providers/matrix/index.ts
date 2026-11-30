@@ -125,16 +125,16 @@ export function createMatrixTransport(options: {
     for (let page = 0; page < backfillPages && from && !closed; page++) {
       const answer = await api.messages(roomId, from, backfillLimit, lifetime.signal);
       const chunk = answer.chunk ?? [];
-      let boundary = -1;
-      for (let index = chunk.length - 1; index >= 0; index--) {
+      let boundary = chunk.length;
+      for (let index = 0; index < chunk.length; index++) {
         const eventId = chunk[index]?.event_id;
         if (eventId && seen.has(eventId)) {
           boundary = index;
           break;
         }
       }
-      events.unshift(...(boundary >= 0 ? chunk.slice(boundary + 1) : chunk).reverse());
-      if (boundary >= 0) break;
+      events.unshift(...chunk.slice(0, boundary).reverse());
+      if (boundary < chunk.length) break;
       if (!answer.end || answer.end === from || !chunk.length) break;
       from = answer.end;
     }
