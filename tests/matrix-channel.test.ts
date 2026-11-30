@@ -340,6 +340,60 @@ test('a sync failure keeps the underlying cause', async () => {
   await transport.close?.();
 });
 
+test('a rejected request never repeats the access token in its error', async () => {
+  const token = 'syt-secret-token';
+  const request = async (input: string | URL | Request) => {
+    if (String(input).includes('/sync?'))
+      return new Response(JSON.stringify({ errcode: 'M_UNKNOWN', error: 'bad token ' + token }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      });
+    return Response.json({ event_id: '$x' });
+  };
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: token,
+    userId: user,
+    rooms: [room],
+    cursor: memoryCursor('batch-1'),
+    request: request as typeof fetch,
+  });
+  let failed = () => {};
+  const ready = new Promise<void>((resolve) => {
+    failed = resolve;
+  });
+  transport.onInput?.(failed);
+  await transport.poll?.(async () => {});
+  await ready;
+  const attempt = transport.poll?.(async () => {}) ?? Promise.resolve();
+  await assert.rejects(attempt, (error: Error) => {
+    assert.ok(!error.message.includes(token));
+    assert.match(error.message, /The Matrix homeserver refused/);
+    return true;
+  });
+  await transport.close?.();
+});
+
+test('every event id from a split message is returned', async () => {
+  const request = async () => Response.json({ event_id: '$part' });
+  const transport = createMatrixTransport({
+    homeserver,
+    accessToken: 'access-token',
+    userId: user,
+    rooms: [room],
+    cursor: memoryCursor('batch-1'),
+    request: request as typeof fetch,
+  });
+  const posted = await transport.post({
+    channelId: 'matrix',
+    accountId: user,
+    threadId: room,
+    text: 'x'.repeat(16001),
+  });
+  assert.equal(posted.ids?.length, 2);
+  assert.equal(posted.id, '$part');
+});
+
 test('nested reply relations drive both targeting and quote stripping', () => {
   const reply = matrixRelation({ 'm.relates_to': { 'm.in_reply_to': { event_id: '$1' } } });
   assert.equal(reply?.replyToEventId, '$1');
