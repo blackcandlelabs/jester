@@ -264,11 +264,12 @@ export function createMatrixTransport(options: {
         ? await input.attachmentFailure?.(files.map((file) => ({ name: file.name })))
         : undefined;
       const text = failure ? input.text + '\n\n' + failure : input.text;
-      let id = '';
+      const ids: string[] = [];
       for (const part of chunkText(text, messageLimit)) {
-        id = await api.send(input.threadId, 'm.room.message', { msgtype: 'm.text', body: part });
+        ids.push(await api.send(input.threadId, 'm.room.message', { msgtype: 'm.text', body: part }));
       }
-      return { id };
+      const id = ids[ids.length - 1] ?? '';
+      return ids.length > 1 ? { id, ids } : { id };
     },
     async react(input) {
       if (input.reaction === null) {
