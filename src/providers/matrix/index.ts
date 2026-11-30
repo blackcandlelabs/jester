@@ -10,6 +10,7 @@ import type {
 import { createMatrixApi, matrixHomeserver, matrixRoomId, matrixUserId, MatrixRequestError } from './api.ts';
 import type { MatrixSyncEvent } from './api.ts';
 import { matrixAttachments, matrixRelation, matrixText } from './content.ts';
+import { errorCode } from '../../shared/error-code.ts';
 
 export interface MatrixCursor {
   read(): Promise<string | undefined>;
@@ -109,6 +110,15 @@ export function createMatrixTransport(options: {
     });
   }
 
+  function matrixSyncFailure(cause: unknown): MessagingConnectionError {
+    if (cause instanceof MessagingConnectionError) return cause;
+    const code = errorCode(cause);
+    return new MessagingConnectionError(
+      'The Matrix sync failed' + (code ? ` (${code})` : '') + '.',
+      { cause },
+    );
+  }
+
   async function backfill(roomId: string, prevBatch: string | undefined): Promise<MatrixSyncEvent[]> {
     const events: MatrixSyncEvent[] = [];
     let from = prevBatch;
@@ -163,10 +173,7 @@ export function createMatrixTransport(options: {
         if (events.length) inputListener?.();
       } catch (cause) {
         if (closed) return;
-        fetchFailure =
-          cause instanceof MessagingConnectionError
-            ? cause
-            : new MessagingConnectionError('The Matrix sync failed.');
+        fetchFailure = matrixSyncFailure(cause);
         inputListener?.();
         await pause(syncBackoffMs);
       }
@@ -244,8 +251,7 @@ export function createMatrixTransport(options: {
           pending.shift();
         }
       } catch (cause) {
-        if (cause instanceof MessagingConnectionError) throw cause;
-        throw new MessagingConnectionError('The Matrix sync failed.');
+        throw matrixSyncFailure(cause);
       } finally {
         polling = false;
       }
