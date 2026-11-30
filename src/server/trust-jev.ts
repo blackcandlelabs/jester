@@ -78,9 +78,16 @@ const predicate = (name: string, instructions: string): DecisionQuestion => ({
 export function isJev(selection: DecisionSelection) {
   return (
     (selection.provider === 'typesafe' && selection.model === 'jev-1.14.0') ||
-    (selection.provider === 'openrouter' && selection.model === 'typesafe/jev-1.14')
+    (selection.provider === 'openrouter' && selection.model === 'typesafe/jev-1.14') ||
+    (selection.provider === 'opencode-go' && selection.model === 'jev-1.14')
   );
 }
+
+const servedModels: Record<string, readonly string[]> = {
+  typesafe: ['jev-1.14.0'],
+  openrouter: ['typesafe/jev-1.14-20261014'],
+  'opencode-go': ['jev-1.14'],
+};
 
 export function checkJevModel(raw: unknown, selection: DecisionSelection) {
   const answer = decisionSchema.parse(raw);
@@ -88,8 +95,7 @@ export function checkJevModel(raw: unknown, selection: DecisionSelection) {
     !isJev(selection) ||
     answer.model.provider !== selection.provider ||
     answer.model.requested !== selection.model ||
-    answer.model.served !==
-      (selection.provider === 'typesafe' ? 'jev-1.14.0' : 'typesafe/jev-1.14-20261014')
+    !servedModels[selection.provider]?.includes(answer.model.served)
   )
     throw new Error('The trust decision model changed.');
   return answer;

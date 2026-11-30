@@ -7,7 +7,7 @@ import { nodFetch } from './attribution.ts';
 import { ModelServiceError } from './model-error.ts';
 
 export type DecisionConnection = {
-  provider: 'openai' | 'openrouter' | 'typesafe';
+  provider: 'openai' | 'openrouter' | 'typesafe' | 'opencode-go';
   key: string;
   model?: string;
   region?: OpenAIRegion;
@@ -23,6 +23,11 @@ const services = {
   typesafe: {
     url: 'https://api.typesafe.ai/v1/systemone',
     model: 'jev-1.13.0',
+    rate: 0.042,
+  },
+  'opencode-go': {
+    url: 'https://opencode.ai/inference/go/systemone/v1/systemone',
+    model: 'jev-1.14',
     rate: 0.042,
   },
 };
