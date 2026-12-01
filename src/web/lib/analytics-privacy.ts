@@ -25,6 +25,7 @@ export function analyticsRoute(value: string) {
       [
         '/settings/models',
         '/settings/memory',
+        '/settings/identity',
         '/settings/computer-use',
         '/settings/notifications',
         '/settings/voice',
