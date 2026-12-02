@@ -1073,7 +1073,14 @@ export function createAgentRuntime(dependencies: {
           });
       const system =
         context.proactivity?.instructions ??
-        systemPrompt(workspace, dependencies.skills, context.taskContext, context.background);
+        systemPrompt(
+          workspace,
+          dependencies.skills,
+          context.taskContext,
+          context.background,
+          false,
+          context.identity?.text,
+        );
       const compactInstructions = {
         systemPrompt:
           context.proactivity?.instructions ??
@@ -1083,6 +1090,7 @@ export function createAgentRuntime(dependencies: {
             context.taskContext,
             context.background,
             true,
+            context.identity?.text,
           ),
         ownerContext: compactOwnerContext(context),
       };

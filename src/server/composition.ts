@@ -160,6 +160,7 @@ import { createChannelSettings, managedChannelEnvironment } from './channel-sett
 import { createChannelMedia } from './channel-media.ts';
 import { createChannelSessionStore } from './channel-session.ts';
 import {
+  agentId,
   configuration,
   dataRoot,
   desktopMode,
@@ -206,6 +207,7 @@ import { createMemoryLearning, initializeMemoryLearning } from './memory-learnin
 import { createProcedureCurator } from './procedure-curator.ts';
 import { createScheduleIdeas } from './schedule-ideas.ts';
 import { createMemoryService, importMemoryFile } from './memory.ts';
+import { createIdentityService } from './identity.ts';
 import { createMemoryRecall } from './memory-recall.ts';
 import { createLearnedSkills } from './learned-skills.ts';
 import { automaticSpeechVoice, createSpeech } from './speech.ts';
@@ -1031,6 +1033,8 @@ async function initializeApplication(
     store: memoryStore,
     analytics: captureAnalytics,
   });
+  const identity = createIdentityService({ pool, agentId });
+  await identity.initialize();
   const onboardingProfile = createOnboardingProfile({
     memory,
     profileAnalytics: analytics.personProfileAvailable
@@ -2633,6 +2637,7 @@ async function initializeApplication(
       connectedApps: integrations.connectedApps,
       mcpServers: discovered.servers,
       memoryContext: memory.context,
+      identityContext: identity.context,
       recall: personal.recall,
       learnedSkills: learnedSkills.index,
       taskContext: tasks.context,
@@ -3497,6 +3502,7 @@ async function initializeApplication(
   localFiles.registerRoutes(app);
   computerUse.registerRoutes(app);
   personal.registerRoutes(app);
+  identity.registerRoutes(app);
   scheduleIdeas.registerRoutes(app);
   phoneOffer.registerRoutes(app);
   onboardingSuggestions.registerRoutes(app);

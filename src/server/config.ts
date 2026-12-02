@@ -10,6 +10,7 @@ export const ownerId = desktopMode
   ? z.uuid().parse(process.env.NOD_DESKTOP_OWNER_ID).toLowerCase()
   : 'local-development';
 export const dataRoot = resolve(process.env.NOD_DATA_ROOT || '.local');
+export const agentId = process.env.NOD_AGENT_ID || ownerId;
 export const databaseUrl = process.env.DATABASE_URL || undefined;
 export const webRoot = resolve(process.env.NOD_WEB_ROOT || 'dist/web');
 export const desktopAccess = desktopMode

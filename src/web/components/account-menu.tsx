@@ -6,6 +6,7 @@ export type AccountTab =
   | 'Models'
   | 'Voice & audio'
   | 'Memory'
+  | 'Identity'
   | 'Computer use'
   | 'Privacy & data';
 export interface AccountControls {

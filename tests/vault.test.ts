@@ -2135,6 +2135,7 @@ test('analytics routes collapse private paths to known pages', async () => {
     ['/settings/models?private=synthetic', '/settings'],
     ['/settings/apps#synthetic', '/not-found'],
     ['/settings/memory', '/settings'],
+    ['/settings/identity', '/settings'],
     ['/settings/unknown-private-section', '/not-found'],
     ['/settings-typo', '/not-found'],
     ['/usage?private=synthetic#private', '/usage'],

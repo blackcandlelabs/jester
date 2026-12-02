@@ -328,6 +328,7 @@ export interface ThreadDependencies {
   computerUse?: boolean;
   mcpServers?: () => Promise<NonNullable<RuntimeContext['mcpServers']>>;
   memoryContext?: () => Promise<RuntimeContext['memory']>;
+  identityContext?: () => Promise<RuntimeContext['identity']>;
   recall?: (
     text: string,
     before: Date | undefined,
@@ -2077,6 +2078,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
     preferences,
     account,
     memory,
+    identity,
     learnedSkills,
     connectedApps,
     mcpServers,
@@ -2115,6 +2117,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
     ),
     dependencies.accountProfile?.().catch(() => undefined),
     dependencies.memoryContext?.().catch(() => ''),
+    dependencies.identityContext?.().catch(() => undefined),
     dependencies.learnedSkills?.().catch(() => undefined),
     turn.background
       ? dependencies.connectedApps?.()
@@ -2170,6 +2173,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       }),
       ...(account ? { account } : {}),
       memory: memory ?? '',
+      ...(identity ? { identity } : {}),
       ...(previous.rows[0]?.status === 'failed' && previous.rows[0].error
         ? { previousFailure: previous.rows[0].error }
         : {}),
