@@ -1,0 +1,254 @@
+diff --git a/.env.example b/.env.example
+index a13fe798..58678da4 100644
+--- a/.env.example
++++ b/.env.example
+@@ -35,6 +35,7 @@ MOONSHOT_API_KEY=
+ MOONSHOT_CN_API_KEY=
+ NVIDIA_API_KEY=
+ OPENCODE_API_KEY=
++# Also selects OpenCode Go Jev for NOD_TRUST_MODEL=decision and account-access email checks.
+ OPENCODE_GO_API_KEY=
+ QWEN_TOKEN_PLAN_API_KEY=
+ QWEN_TOKEN_PLAN_CN_API_KEY=
+diff --git a/docs/src/content/docs/connect/models.mdx b/docs/src/content/docs/connect/models.mdx
+index 8bf39594..526c18d5 100644
+--- a/docs/src/content/docs/connect/models.mdx
++++ b/docs/src/content/docs/connect/models.mdx
+@@ -326,12 +326,13 @@ The small checker can have API costs. A free OpenRouter selection does not start
+ Decision mode selects the first available option in this order:
+ 
+ 1. Direct TypeSafe Jev 1.14 with `TYPESAFE_API_KEY`.
+-2. Jev 1.14 through OpenRouter.
+-3. Perplexity Decider 1.2 through OpenRouter.
+-4. OpenAI Decisions with an OpenAI API key, or through OpenRouter.
+-5. The same small LLM as `llm` mode, when none of these decision models is available.
++2. Jev 1.14 through OpenCode Go (`jev-1.14`).
++3. Jev 1.14 through OpenRouter.
++4. Perplexity Decider 1.2 through OpenRouter.
++5. OpenAI Decisions with an OpenAI API key, or through OpenRouter.
++6. The same small LLM as `llm` mode, when none of these decision models is available.
+ 
+-These keys can come from a connection other than your chat model. ChatGPT subscription credentials never go to a decision service. Nod uses OpenRouter's decision-model list for your key, which applies your provider, privacy and access settings. This list is cached for five minutes. A failed lookup blocks the check. Nod keeps one provider for all steps of each check. A failed or uncertain decision never switches the checker to an LLM.
++These keys can come from a connection other than your chat model. A connected OpenCode Go API key is used with the System One decision endpoint, and its Go allowance is billed at $0.042 per million input tokens. ChatGPT subscription credentials never go to a decision service. Nod uses OpenRouter's decision-model list for your key, which applies your provider, privacy and access settings. This list is cached for five minutes. A failed lookup blocks the check. Nod keeps one provider for all steps of each check. A failed or uncertain decision never switches the checker to an LLM.
+ 
+ ```sh title=".env"
+ NOD_TRUST_MODEL=decision
+@@ -366,6 +367,7 @@ Pick a capable checker if Nod acts for you. See the [trust check](/trust/approva
+ | Current connection     | Account-access email checks                            |
+ | ---------------------- | ------------------------------------------------------ |
+ | OpenAI API key         | GPT Decisions (`gpt-6-luna`) with the same key         |
++| OpenCode Go            | Jev (`jev-1.14`) with the same OpenCode Go key         |
+ | OpenRouter             | Jev (`typesafe/jev-1.13`) with the same OpenRouter key |
+ | Every other connection | Your connection's smaller background model             |
+ 
+diff --git a/docs/src/content/docs/deploy/configuration.md b/docs/src/content/docs/deploy/configuration.md
+index b4d1ef77..ed54dce4 100644
+--- a/docs/src/content/docs/deploy/configuration.md
++++ b/docs/src/content/docs/deploy/configuration.md
+@@ -85,6 +85,7 @@ Keys set here become server-managed connections. They stay in server memory and
+ | `OPENAI_COMPATIBLE_BASE_URL` | Adds an [OpenAI-compatible server](/connect/local-models/), such as Ollama at `http://localhost:11434/v1`. The address must be reachable from Nod's server.           | Empty                                                            |
+ | `OPENAI_COMPATIBLE_API_KEY`  | The key for that server, if it needs one.                                                                                                                             | Empty                                                            |
+ | `TYPESAFE_API_KEY`           | Selects direct Jev for account-access email and for Trust checks in `decision` mode.                                                                                  | Empty                                                            |
++| `OPENCODE_GO_API_KEY`        | Adds an OpenCode Go connection. Its Jev model is also used for Trust checks in `decision` mode and for account-access email checks, after direct TypeSafe.            | Empty                                                            |
+ | `NOD_TRUST_MODEL`            | Selects the action checker: `selected`, `llm` or `decision`. The checker also checks strict app reads and confirmation replies.                                       | `selected`                                                       |
+ | `TTS_MODEL`                  | The OpenAI speech model for voice replies.                                                                                                                            | `gpt-4o-mini-tts`                                                |
+ | `STT_MODEL`                  | The OpenAI or OpenRouter model for incoming voice messages. On OpenRouter, a model ID without `/` gets the `openai/` prefix.                                          | `gpt-transcribe` (`openai/gpt-transcribe` on OpenRouter)         |
+@@ -92,9 +93,9 @@ Keys set here become server-managed connections. They stay in server memory and
+ 
+ The [provider settings table](/connect/models/#set-connections-in-server-settings) lists every supported key, including `GEMINI_API_KEY` for Google Gemini and `GOOGLE_CLOUD_API_KEY` for Vertex AI. It also lists the required Bedrock Region, Azure endpoint and model, and Cloudflare account and gateway settings. You can configure several providers at once; `LLM_PROVIDER` only sets the initial selection.
+ 
+-Without `TYPESAFE_API_KEY`, account-access email uses GPT Decisions on an OpenAI API connection or Jev on OpenRouter. Other connections use their smaller background model, when available. The Trust mode controls confirmation replies. Your selected text model writes and checks most approval wording in separate requests; permanent Gmail deletion receives a fixed server-written question and button label. See [Decision checks](/connect/models/#decision-checks) for billing, data routing, and failure behavior.
++Without `TYPESAFE_API_KEY`, account-access email uses OpenCode Go Jev on an OpenCode Go connection, GPT Decisions on an OpenAI API connection, or Jev on OpenRouter. Other connections use their smaller background model, when available. The Trust mode controls confirmation replies. Your selected text model writes and checks most approval wording in separate requests; permanent Gmail deletion receives a fixed server-written question and button label. See [Decision checks](/connect/models/#decision-checks) for billing, data routing, and failure behavior.
+ 
+-`NOD_TRUST_MODEL=selected` uses your selected model at its lowest reasoning setting. `llm` uses a known small LLM. `decision` selects direct TypeSafe Jev 1.14, then OpenRouter Jev, then Perplexity Decider through OpenRouter, then OpenAI Decisions. If none is available, it selects the small LLM before the check starts. A failed lookup blocks the check. A failed or uncertain decision never switches the checker to an LLM. There is no separate decision-model override. These settings do not change account-access email checks or which model writes and checks confirmation wording. Browser confirmation wording includes page-visible text; the action checker does not receive it.
++`NOD_TRUST_MODEL=selected` uses your selected model at its lowest reasoning setting. `llm` uses a known small LLM. `decision` selects direct TypeSafe Jev 1.14, then OpenCode Go Jev, then OpenRouter Jev, then Perplexity Decider through OpenRouter, then OpenAI Decisions. If none is available, it selects the small LLM before the check starts. A failed lookup blocks the check. A failed or uncertain decision never switches the checker to an LLM. There is no separate decision-model override. These settings do not change account-access email checks or which model writes and checks confirmation wording. Browser confirmation wording includes page-visible text; the action checker does not receive it.
+ 
+ Voice reuses OpenRouter and OpenAI API keys saved in **Models**. To connect these services or ElevenLabs, open **Settings → Voice & audio**, choose a **Voice provider**, then select **Connect** beside it. **Manage** opens an existing connection. Set `ELEVENLABS_API_KEY` for a server-managed ElevenLabs connection; it supplies speech without adding a chat model. Allow Text to Speech, Speech to Text, and Voices read on the key.
+ 
+diff --git a/src/providers/decisions.ts b/src/providers/decisions.ts
+index 8d5a2dc6..de9ba1e9 100644
+--- a/src/providers/decisions.ts
++++ b/src/providers/decisions.ts
+@@ -7,7 +7,7 @@ import { nodFetch } from './attribution.ts';
+ import { ModelServiceError } from './model-error.ts';
+ 
+ export type DecisionConnection = {
+-  provider: 'openai' | 'openrouter' | 'typesafe';
++  provider: 'openai' | 'openrouter' | 'typesafe' | 'opencode-go';
+   key: string;
+   model?: string;
+   region?: OpenAIRegion;
+@@ -25,6 +25,11 @@ const services = {
+     model: 'jev-1.13.0',
+     rate: 0.042,
+   },
++  'opencode-go': {
++    url: 'https://opencode.ai/inference/go/systemone/v1/systemone',
++    model: 'jev-1.14',
++    rate: 0.042,
++  },
+ };
+ const usageSchema = z.object({
+   input_tokens: z.number().int().nonnegative(),
+
+diff --git a/src/server/bug-report.ts b/src/server/bug-report.ts
+index 1b03a771..871a67e7 100644
+--- a/src/server/bug-report.ts
++++ b/src/server/bug-report.ts
+@@ -64,6 +64,7 @@ const providers = [
+   'google',
+   'azure',
+   'typesafe',
++  'opencode-go',
+   'compatible',
+ ];
+ const tools = [
+
+diff --git a/src/server/composition.ts b/src/server/composition.ts
+index 18f9ab9e..283daa66 100644
+--- a/src/server/composition.ts
++++ b/src/server/composition.ts
+@@ -454,7 +454,9 @@ export function createDefaultAdapters(
+       return (
+         !connection ||
+         (connection.method !== 'subscription' &&
+-          (connection.provider === 'openai' || connection.provider === 'openrouter'))
++          (connection.provider === 'openai' ||
++            connection.provider === 'openrouter' ||
++            connection.provider === 'opencode-go'))
+       );
+     },
+     resolve: async () => {
+@@ -464,12 +466,19 @@ export function createDefaultAdapters(
+       const access = await models.resolve();
+       if (
+         access.method === 'subscription' ||
+-        (access.provider !== 'openai' && access.provider !== 'openrouter')
++        (access.provider !== 'openai' &&
++          access.provider !== 'openrouter' &&
++          access.provider !== 'opencode-go')
+       )
+         return;
+       const credential = await access.read();
+       if (credential?.type !== 'api_key') throw new Error('The model connection is unavailable.');
+-      return { provider: access.provider, key: credential.key, region: credential.region };
++      return {
++        provider: access.provider,
++        key: credential.key,
++        region: credential.region,
++        ...(access.provider === 'opencode-go' ? { model: 'jev-1.14' } : {}),
++      };
+     },
+   });
+   const trustModel = z
+@@ -480,11 +489,17 @@ export function createDefaultAdapters(
+     reserve: (maximumUsd) => models.reserve(maximumUsd),
+     configured: () =>
+       Boolean(env.TYPESAFE_API_KEY?.trim()) ||
++      models.hasApiKey('opencode-go') ||
+       models.hasApiKey('openrouter') ||
+       models.hasApiKey('openai'),
+     resolve: async (signal) => {
+       if (env.TYPESAFE_API_KEY?.trim())
+         return { provider: 'typesafe', key: env.TYPESAFE_API_KEY.trim(), model: 'jev-1.14.0' };
++      if (models.hasApiKey('opencode-go')) {
++        const key = await models.apiKey('opencode-go');
++        if (!key) throw new Error('The trust model connection is unavailable.');
++        return { provider: 'opencode-go', key, model: 'jev-1.14' };
++      }
+       let routerKey: string | undefined;
+       let available: Set<string> | undefined;
+       if (models.hasApiKey('openrouter')) {
+
+diff --git a/src/server/trust-jev.ts b/src/server/trust-jev.ts
+index 69b60087..6ff8f12b 100644
+--- a/src/server/trust-jev.ts
++++ b/src/server/trust-jev.ts
+@@ -78,18 +78,24 @@ const predicate = (name: string, instructions: string): DecisionQuestion => ({
+ export function isJev(selection: DecisionSelection) {
+   return (
+     (selection.provider === 'typesafe' && selection.model === 'jev-1.14.0') ||
+-    (selection.provider === 'openrouter' && selection.model === 'typesafe/jev-1.14')
++    (selection.provider === 'openrouter' && selection.model === 'typesafe/jev-1.14') ||
++    (selection.provider === 'opencode-go' && selection.model === 'jev-1.14')
+   );
+ }
+ 
++const servedModels: Record<string, readonly string[]> = {
++  typesafe: ['jev-1.14.0'],
++  openrouter: ['typesafe/jev-1.14-20261014'],
++  'opencode-go': ['jev-1.14'],
++};
++
+ export function checkJevModel(raw: unknown, selection: DecisionSelection) {
+   const answer = decisionSchema.parse(raw);
+   if (
+     !isJev(selection) ||
+     answer.model.provider !== selection.provider ||
+     answer.model.requested !== selection.model ||
+-    answer.model.served !==
+-      (selection.provider === 'typesafe' ? 'jev-1.14.0' : 'typesafe/jev-1.14-20261014')
++    !servedModels[selection.provider]?.includes(answer.model.served)
+   )
+     throw new Error('The trust decision model changed.');
+   return answer;
+
+diff --git a/tests/trust-jev.test.ts b/tests/trust-jev.test.ts
+index 3cecee2d..0ec70782 100644
+--- a/tests/trust-jev.test.ts
++++ b/tests/trust-jev.test.ts
+@@ -5,10 +5,20 @@ import { createTrustReview } from '../src/server/trust-review.ts';
+ import { trustBasis, trustDecision } from '../src/server/trust-basis.ts';
+ 
+ test('Jev keeps action data out of the owner proof and blocks failures without an LLM', async (t) => {
+-  for (const provider of ['openrouter', 'typesafe'] as const)
++  for (const provider of ['openrouter', 'typesafe', 'opencode-go'] as const)
+     await t.test(provider, async () => {
+-      const requested = provider === 'openrouter' ? 'typesafe/jev-1.14' : 'jev-1.14.0';
+-      const served = provider === 'openrouter' ? 'typesafe/jev-1.14-20261014' : requested;
++      const requested =
++        provider === 'openrouter'
++          ? 'typesafe/jev-1.14'
++          : provider === 'opencode-go'
++            ? 'jev-1.14'
++            : 'jev-1.14.0';
++      const served =
++        provider === 'openrouter'
++          ? 'typesafe/jev-1.14-20261014'
++          : provider === 'opencode-go'
++            ? 'jev-1.14'
++            : requested;
+       const words = {
+         userMessages: [
+           { at: '2026-11-03T09:00:00Z', text: 'Send the test report to qa@example.test.' },
+@@ -36,8 +46,10 @@ test('Jev keeps action data out of the owner proof and blocks failures without a
+             model: failure === 'connection' && requests === 1 ? 'jev-unknown' : requested,
+           };
+         },
+-        fetch: async (_url, init) => {
++        fetch: async (url, init) => {
+           requests++;
++          if (provider === 'opencode-go')
++            assert.equal(String(url), 'https://opencode.ai/inference/go/systemone/v1/systemone');
+           const request = JSON.parse(String(init?.body));
+           const primary = 'trust' in request.questions;
+           if (failure === 'http') return new Response('', { status: 503 });
+@@ -941,3 +953,18 @@ function withOwnerIds<
+     userMessages: words.userMessages?.map((message, index) => ({ ...message, id: ids[index] })),
+   };
+ }
++
++test('opencode-go accepts only the served model id it reports', async () => {
++  const { checkJevModel } = await import('../src/server/trust-jev.ts');
++  const selection = { provider: 'opencode-go', model: 'jev-1.14' };
++  const answer = {
++    choice: 'message:0',
++    probability: 1,
++    model: { provider: 'opencode-go', requested: 'jev-1.14', served: 'jev-1.14' },
++  };
++  assert.equal(checkJevModel(answer, selection).model.served, 'jev-1.14');
++  for (const served of ['jev-1.14.0', 'typesafe/jev-1.14.0', 'jev-unknown']) {
++    const swapped = { ...answer, model: { ...answer.model, served } };
++    assert.throws(() => checkJevModel(swapped, selection), /The trust decision model changed/);
++  }
++});

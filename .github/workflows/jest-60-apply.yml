@@ -1,0 +1,20 @@
+name: Apply JEST-60 patch
+on:
+  push:
+    paths:
+      - jest-60.patch
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and commit
+        run: |
+          git config user.name "Riley Calhoun"
+          git config user.email "99927421+rileycalhoun@users.noreply.github.com"
+          git apply --index jest-60.patch
+          git rm -q jest-60.patch .github/workflows/jest-60-apply.yml
+          git commit -m "feat(trust): restore OpenCode Go decision checks (JEST-60)"
+          git push
