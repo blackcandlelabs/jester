@@ -74,6 +74,7 @@ export function registerLocalAccess(
     '/settings/models',
     '/settings/apps',
     '/settings/memory',
+    '/settings/identity',
     '/browser',
     '/privacy',
     '/privacy/',

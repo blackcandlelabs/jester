@@ -163,6 +163,7 @@ export interface RuntimeContext {
     nod?: { at: string; text: string };
   };
   memory?: string;
+  identity?: { agentId: string; version: number; etag: string; text: string };
   memoryBrief?: MemoryBrief;
   learnedSkills?: Array<{ name: string; description: string }>;
   checkIn?: { budgetUsd: number; spentUsd: number; planUsd?: number };

@@ -10,6 +10,7 @@ import {
   Monitor,
   Settings,
   ShieldCheck,
+  UserRound,
 } from './icons';
 import type { AccountControls, AccountTab } from './account-menu';
 import {
@@ -27,6 +28,7 @@ import { ComputerUseSettings } from './computer-use-settings';
 import { ModelSettings } from './models';
 import { VoiceSettings } from './voice-settings';
 import { Memory, type MemoryNavigationState } from '../pages/memory';
+import { Identity } from '../pages/identity';
 import { GeneralPreferences, QuietHours } from './settings-preferences';
 import { SettingsDraftContext, useSettingsDrafts } from './settings-drafts';
 import { ActionMenu, ActionMenuItem } from './action-menu';
@@ -47,6 +49,7 @@ export const settingsSections = [
   { id: 'models', label: 'Models', path: '/settings/models', icon: KeyRound },
   { id: 'voice', label: 'Voice & audio', path: '/settings/voice', icon: Mic },
   { id: 'memory', label: 'Memory', path: '/settings/memory', icon: Brain },
+  { id: 'identity', label: 'Identity', path: '/settings/identity', icon: UserRound },
   {
     id: 'computer',
     label: 'Computer use',
@@ -480,6 +483,12 @@ export function AccountSettings({
                           : undefined
                       }
                     />
+                  </section>
+                  <section className="settings-category" aria-labelledby={`${id}-identity`}>
+                    <h2 id={`${id}-identity`} tabIndex={-1}>
+                      Identity
+                    </h2>
+                    <Identity />
                   </section>
                   <section className="settings-category" aria-labelledby={`${id}-computer`}>
                     <h2 id={`${id}-computer`} tabIndex={-1}>

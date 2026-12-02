@@ -186,6 +186,7 @@ function Workspace({
       '/api/apps',
       '/api/apps/catalog',
       '/api/memory',
+      '/api/identity',
     ]);
   }, []);
   useEffect(() => {
