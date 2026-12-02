@@ -127,8 +127,14 @@ export function channelSetupBody(
       botToken: fields.botToken?.trim(),
       webhookUrl,
     };
+  if (provider === 'matrix')
+    return {
+      homeserverUrl: fields.homeserverUrl?.trim(),
+      accessToken: fields.accessToken?.trim(),
+      roomIds: fields.roomIds?.trim(),
+      allowedUserIds: fields.allowedUserIds?.trim() || undefined,
+    };
   return {
-    accessToken: fields.accessToken?.trim(),
     appSecret: fields.appSecret?.trim(),
     phoneNumberId: fields.phoneNumberId?.trim(),
     allowedNumber: fields.allowedNumber?.trim(),

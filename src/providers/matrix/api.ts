@@ -75,7 +75,6 @@ export interface MatrixSyncEvent {
   room_id?: string;
   sender?: string;
   event_id?: string;
-  redacts?: string;
   origin_server_ts?: number;
   content?: Record<string, unknown>;
 }
@@ -83,11 +82,8 @@ export interface MatrixSyncEvent {
 export interface MatrixSyncResponse {
   next_batch: string;
   rooms?: {
-    join?: Record<
-      string,
-      { timeline?: { events?: MatrixSyncEvent[]; limited?: boolean; prev_batch?: string } }
-    >;
-    invite?: Record<string, unknown>;
+    join?: Record<string, { timeline?: { events?: MatrixSyncEvent[] } }>;
+    invite?: Record<string, { invite_state?: { events?: MatrixSyncEvent[] } }>;
   };
 }
 
@@ -108,11 +104,6 @@ export function createMatrixApi(options: {
   const request = options.request ?? fetch;
   let transaction = 0;
   const txn = () => 'nod-' + Date.now().toString(36) + '-' + (transaction++).toString(36);
-  const redactToken = (value: string) => {
-    const token = options.accessToken;
-    if (!token) return value;
-    return value.split(token).join('[redacted]').split(encodeURIComponent(token)).join('[redacted]');
-  };
   async function call(
     method: string,
     path: string,
@@ -130,10 +121,9 @@ export function createMatrixApi(options: {
     });
     if (!response.ok) {
       const parsed = jsonObject(await response.text().catch(() => ''));
-      const errcode = typeof parsed.errcode === 'string' ? redactToken(parsed.errcode).slice(0, 64) : undefined;
-      const reason = redactToken(
-        typeof parsed.error === 'string' ? parsed.error.slice(0, 400) : response.statusText || 'request failed',
-      ).slice(0, 200);
+      const errcode = typeof parsed.errcode === 'string' ? parsed.errcode.slice(0, 64) : undefined;
+      const reason =
+        typeof parsed.error === 'string' ? parsed.error.slice(0, 200) : response.statusText || 'request failed';
       throw new MatrixRequestError(response.status, path.split('?')[0]!, errcode, reason);
     }
     if (response.status === 204) return undefined;
@@ -141,9 +131,6 @@ export function createMatrixApi(options: {
   }
   const rooms = '/_matrix/client/v3/rooms/';
   return {
-    async join(roomId: string, signal?: AbortSignal) {
-      await call('POST', rooms + encodeURIComponent(roomId) + '/join', {}, signal);
-    },
     async whoami(signal?: AbortSignal) {
       const answer = (await call('GET', '/_matrix/client/v3/account/whoami', undefined, signal)) as { user_id?: unknown };
       return typeof answer.user_id === 'string' ? answer.user_id : undefined;
@@ -162,26 +149,14 @@ export function createMatrixApi(options: {
         throw new MessagingConnectionError('The Matrix sync answer is invalid.');
       return answer;
     },
-    async messages(roomId: string, from: string, limit: number, signal?: AbortSignal) {
-      const query = new URLSearchParams({ from, dir: 'b', limit: String(limit) });
-      return (await call(
-        'GET',
-        rooms + encodeURIComponent(roomId) + '/messages?' + query.toString(),
-        undefined,
-        signal,
-      )) as { chunk?: MatrixSyncEvent[]; end?: string };
+    async join(roomId: string) {
+      await call('POST', rooms + encodeURIComponent(roomId) + '/join', {});
     },
-    async send(
-      roomId: string,
-      type: string,
-      content: Record<string, unknown>,
-      signal?: AbortSignal,
-    ) {
+    async send(roomId: string, type: string, content: Record<string, unknown>) {
       const answer = (await call(
         'PUT',
         rooms + encodeURIComponent(roomId) + '/send/' + encodeURIComponent(type) + '/' + txn(),
         content,
-        signal,
       )) as { event_id?: unknown };
       if (typeof answer.event_id !== 'string')
         throw new MessagingConnectionError('The Matrix homeserver did not return an event id.');

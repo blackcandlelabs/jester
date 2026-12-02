@@ -14,6 +14,7 @@ import {
 import { IntegrationCard } from '../components/integration-card';
 import { TelegramLink, TelegramSetup } from '../components/telegram-setup';
 import { WhatsAppSetup } from '../components/whatsapp-setup';
+import { MatrixSetup } from '../components/matrix-setup';
 import type { ChannelProvider, ChannelSetupSummary } from '../../shared/contracts';
 import { telegramState, useChannelSettings } from '../hooks/use-channel-settings';
 import { channelSetupBody, telegramBotUrl } from '../lib/secondary-pages';
@@ -42,6 +43,11 @@ const providers = [
     id: 'whatsapp' as const,
     name: 'WhatsApp',
     description: 'Chat with Nod in WhatsApp.',
+  },
+  {
+    id: 'matrix' as const,
+    name: 'Matrix',
+    description: 'Chat with Nod in Matrix DMs and rooms.',
   },
 ];
 const channelStatus = {
@@ -556,6 +562,7 @@ export function Channels() {
   const managing = Boolean(
     selected?.setup?.enabled &&
     !whatsappCloud &&
+    editing !== 'matrix' &&
     (editing === 'telegram' ? telegramStatus.paired : selected.setup.mode !== 'linked'),
   );
   function cards(items: typeof channels) {
@@ -649,7 +656,7 @@ export function Channels() {
               )?.focus({ preventScroll: true });
           }}
         >
-          <DialogTitle>Disconnect {removing === 'whatsapp' ? 'WhatsApp' : 'Telegram'}?</DialogTitle>
+          <DialogTitle>Disconnect {providers.find((item) => item.id === removing)?.name ?? 'channel'}?</DialogTitle>
           <DialogDescription>
             Nod will stop receiving messages here. You can connect again later.
           </DialogDescription>
@@ -835,7 +842,40 @@ export function Channels() {
                 )}
               </div>
             </>
+          ) : editing === 'matrix' ? (
+            <>
+              <DialogTitle className="channel-wizard-title">
+                <img src="/logos/matrix.svg" alt="" width={24} height={24} />
+                {selected?.setup?.enabled ? 'Matrix' : 'Connect Matrix'}
+              </DialogTitle>
+              <DialogDescription>
+                Nod answers the people you allowlist, in DMs and in rooms, over the Matrix client-server API.
+              </DialogDescription>
+              <MatrixSetup
+                fields={fields}
+                busy={busy}
+                error={error || loadError}
+                unavailable={!settings?.ready}
+                onField={(name, value) =>
+                  setFields((current) => ({ ...current, [name]: value }))
+                }
+                onSubmit={(event) => void submit(event)}
+              />
+              {selected?.setup?.enabled && (
+                <div className="channel-wizard-actions">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => confirmDisconnect('matrix')}
+                  >
+                    Disconnect
+                  </Button>
+                </div>
+              )}
+            </>
           ) : !whatsappCloud ? (
+
             <>
               <DialogTitle className="channel-wizard-title">
                 <img src="/logos/whatsapp.svg" alt="" width={24} height={24} />

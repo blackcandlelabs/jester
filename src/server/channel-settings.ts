@@ -32,6 +32,13 @@ function managedConfigurationReady(provider: ChannelProvider, values: Record<str
       /^\d+:[A-Za-z0-9_-]+$/.test(values.TELEGRAM_BOT_TOKEN ?? '') &&
       telegramSecret.test(values.TELEGRAM_WEBHOOK_SECRET_TOKEN ?? '')
     );
+  if (provider === 'matrix')
+    return Boolean(
+      values.MATRIX_HOMESERVER_URL &&
+        values.MATRIX_ACCESS_TOKEN &&
+        values.MATRIX_USER_ID &&
+        values.MATRIX_ALLOWED_USER_IDS,
+    );
   if (values.WHATSAPP_POLICY_CONFIRMED !== 'true') return false;
   if (linkedModes.has(values.WHATSAPP_MODE ?? '')) return true;
   return (
@@ -162,7 +169,7 @@ const fields: Record<ChannelProvider, Set<string>> = {
 };
 export function managedChannelEnvironment(environment: Record<string, string | undefined>) {
   const managed: Partial<Record<ChannelProvider, Record<string, string>>> = {};
-  for (const provider of ['telegram', 'whatsapp'] as const) {
+  for (const provider of ['telegram', 'whatsapp', 'matrix'] as const) {
     const values = Object.fromEntries(
       [...fields[provider]]
         .filter((name) => !name.includes('_PAIRING_') && name !== 'WHATSAPP_ALLOWED_LID')
@@ -170,6 +177,18 @@ export function managedChannelEnvironment(environment: Record<string, string | u
         .filter((entry): entry is [string, string] => Boolean(entry[1])),
     );
     if (!Object.keys(values).length) continue;
+    if (provider === 'matrix') {
+      if (values.MATRIX_ENABLED !== undefined && !['true', 'false'].includes(values.MATRIX_ENABLED))
+        throw new Error('MATRIX_ENABLED must be true, false or empty.');
+      values.MATRIX_ENABLED ??= 'true';
+      if (
+        values.MATRIX_ENABLED === 'true' &&
+        !(values.MATRIX_HOMESERVER_URL && values.MATRIX_ACCESS_TOKEN)
+      )
+        throw new Error('Set MATRIX_HOMESERVER_URL and MATRIX_ACCESS_TOKEN before enabling Matrix.');
+      managed[provider] = values;
+      continue;
+    }
     const enabled = `${provider.toUpperCase()}_ENABLED`;
     for (const name of [enabled, ...(provider === 'whatsapp' ? ['WHATSAPP_POLICY_CONFIRMED'] : [])])
       if (values[name] !== undefined && !['true', 'false'].includes(values[name]))
@@ -383,7 +402,7 @@ export async function createChannelSettings(
       observed = options.observed?.();
     } catch {}
     const rows = (await store.read()).filter((row) => !managed[row.provider]);
-    for (const provider of ['telegram', 'whatsapp'] as const) {
+    for (const provider of ['telegram', 'whatsapp', 'matrix'] as const) {
       const values = managed[provider];
       if (!values) continue;
       const mode = values[`${provider.toUpperCase()}_MODE`];
@@ -392,7 +411,14 @@ export async function createChannelSettings(
         provider,
         enabled: values[`${provider.toUpperCase()}_ENABLED`] === 'true',
         managed: true,
-        mode: linked ? 'linked' : mode === 'polling' ? 'polling' : 'webhook',
+        mode:
+          provider === 'matrix'
+            ? 'polling'
+            : linked
+              ? 'linked'
+              : mode === 'polling'
+                ? 'polling'
+                : 'webhook',
         ...(provider === 'telegram' && telegramUserId.test(values.TELEGRAM_ALLOWED_USER_ID ?? '')
           ? { allowedUserId: values.TELEGRAM_ALLOWED_USER_ID }
           : {}),
@@ -584,8 +610,8 @@ export async function createChannelSettings(
   }
   async function pair(request: ChannelPairingRequest, signal?: AbortSignal) {
     const provider = providerSchema.safeParse(request.channelId);
+    if (!provider.success || provider.data === 'matrix') return false;
     if (
-      !provider.success ||
       !pairingRequestSchema.safeParse(request).success ||
       !pairingSender[provider.data].safeParse(request).success
     )

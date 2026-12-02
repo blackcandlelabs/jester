@@ -8,6 +8,7 @@ import {
   type ChannelSetupVerifier,
 } from '../../ports/channel-settings.ts';
 import { telegramUpdateTypes } from './telegram.ts';
+import { matrixVerify } from './matrix-settings.ts';
 
 const webhookUrl = z.url().max(2048).optional();
 const telegramInput = z
@@ -140,6 +141,7 @@ export function createChatSdkSetupVerifier(
   return {
     async verify(provider, input): ReturnType<ChannelSetupVerifier['verify']> {
       try {
+        if (provider === 'matrix') return await matrixVerify(input, request);
         if (provider === 'telegram') {
           const parsed = telegramInput.safeParse(input);
           if (!parsed.success) throw new ChannelSetupFailure('invalid_input');

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img" aria-label="Matrix">
+  <rect width="24" height="24" rx="5" fill="#0dbd8b"/>
+  <path d="M6.4 17V7h1.9l3.7 5.6L15.7 7h1.9v10h-1.8v-6.4l-3.5 5.2h-.6L8.2 10.6V17H6.4Z" fill="#ffffff"/>
+  <path d="M3.6 5.2h1.1v13.6H3.6zM19.3 5.2h1.1v13.6h-1.1z" fill="#ffffff" opacity="0.85"/>
+</svg>
