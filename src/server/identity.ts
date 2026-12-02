@@ -81,12 +81,14 @@ export function createIdentityService({ pool, agentId }: { pool: Pool; agentId: 
     const load = () =>
       pool.query<{
         version: string;
+        schema_version: number;
         etag: string;
         document: unknown;
         updated_at: Date;
-      }>('SELECT version, etag, document, updated_at FROM agent_identities WHERE agent_id = $1', [
-        agentId,
-      ]);
+      }>(
+        'SELECT version, schema_version, etag, document, updated_at FROM agent_identities WHERE agent_id = $1',
+        [agentId],
+      );
     let result = await load();
     if (!result.rows[0]) {
       await seed();
@@ -94,11 +96,14 @@ export function createIdentityService({ pool, agentId }: { pool: Pool; agentId: 
     }
     const row = result.rows[0];
     if (!row) throw new Error(`Identity for ${agentId} is missing after seeding.`);
+    const document = parseIdentity(row.document);
+    if (row.schema_version !== document.schema_version)
+      throw new Error('Stored agent identity schema version does not match its document.');
     return {
       agentId,
       version: Number(row.version),
       etag: row.etag,
-      document: parseIdentity(row.document),
+      document,
       updatedAt: row.updated_at,
     };
   }

@@ -1291,5 +1291,526 @@ export function createAgentRuntime(dependencies: {
                 draftFresh = true;
               }
               if (event.type === 'text_delta') draftText += event.text;
+              if (event.type === 'message_end') {
+                if (draftText.trim()) {
+                  partialAnswer = draftText.trim();
+                  partialFresh = draftFresh && !event.beforeTool;
+                }
+                draftText = '';
+                draftFresh = false;
+                if (event.status === 'incomplete') incomplete = true;
+              }
+              if (event.type === 'final') {
+                answer = event.text;
+                draftText = '';
+              }
+              if (event.type === 'error') failure = event.message;
+              if (
+                event.type === 'final' ||
+                (event.type === 'message_end' && event.status === 'succeeded')
+              ) {
+                failure = undefined;
+                incomplete = false;
+              }
+            },
+          });
+          children.add(child);
+          assertActive();
+          await child.prompt(
+            `${currentUserTime(context.timeZone)}\nYou are a subagent doing one part of the owner's request: ${title}\n${instruction}\nBe fast and focused: you have at most ${maxChildSteps} tool steps and ${Math.round(childTimeoutMs / 1000)} seconds. Use web_search, fetch_content or a few targeted browser steps; if a site blocks you or takes more than 2–3 tries, report what you found so far instead of looping. Your working directory is ${childPath}. Write new files there. The shared workspace is ${workspace.path}. Give complete file paths in your answer. Return any question or browser blocker to the parent agent. Do not hand your browser to the owner. Your final answer goes back to the parent agent, so include every result it needs.`,
+            [],
+          );
+          const childFailure = childProgress.failure(dependencies.redactError ?? String);
+          if (childFailure) throw childFailure;
+          if (childTimedOut && !stopped) {
+            completed = true;
+            return (
+              collectedAnswer() ||
+              `Timed out after ${Math.round(childTimeoutMs / 1000)}s while working on "${title}". Use what other subagents found or try one quick lookup.`
+            );
+          }
+          if (failure) throw new Error(`The subagent model request failed: ${failure}`);
+          if (incomplete) throw new Error('The subagent response was incomplete.');
+          assertActive();
+          completed = true;
+        } finally {
+          clearTimeout(childTimer);
+          if (child) children.delete(child);
+          await Promise.resolve()
+            .then(() => child?.dispose())
+            .catch(() => {});
+          if (browsed) await computer.discard(childBrowser).catch(() => {});
+          await context
+            .emit(
+              completed ? 'agent_complete' : stopped ? 'agent_cancelled' : 'agent_failed',
+              title,
+              { execution: source },
+            )
+            .catch(() => {});
+        }
+        signal.throwIfAborted();
+        return collectedAnswer() || 'The subagent finished without an answer.';
+      };
+      const tools = bind(
+        {
+          ...shared,
+          execution,
+          delegate,
+        },
+        async () => {
+          if (!browsed) await computer.hold(browserId, false).catch(() => {});
+          browsed = true;
+        },
+      );
+      const instruct = (instruction: string) =>
+        `${currentUserTime(context.timeZone)}\n${instruction}`;
+      const { takeMessages } = context;
+      const root = resolve(context.workspacePath);
+      const inline = async (
+        attachments: RuntimeContext['attachments'],
+        request: string,
+        budget = { left: imageBudget },
+      ) => {
+        const images: AgentImage[] = [];
+        const paths: string[] = [];
+        const omitted = new Set<string>();
+        for (const attachment of attachments) {
+          if (!imageTypes.has(attachment.mimeType)) continue;
+          const path = resolve(attachment.path);
+          if (!path.startsWith(root + sep)) continue;
+          const limit = Math.min(imageBytes, budget.left);
+          try {
+            const bytes =
+              (session?.readsImages !== false || dependencies.analyzeImages) && limit > 0
+                ? Buffer.from(
+                    attachment.id && context.readAttachment
+                      ? await context.readAttachment(
+                          { id: attachment.id, mimeType: attachment.mimeType },
+                          limit,
+                          signal,
+                        )
+                      : await dependencies.workspace.readArtifact(
+                          threadId,
+                          relative(root, path),
+                          limit,
+                          'attachment',
+                        ),
+                  )
+                : undefined;
+            signal.throwIfAborted();
+            if (!bytes || bytes.length > limit) omitted.add(attachment.path);
+            else {
+              budget.left -= bytes.length;
+              paths.push(attachment.path);
+              images.push({
+                type: 'image',
+                data: bytes.toString('base64'),
+                mimeType: attachment.mimeType,
+              });
+            }
+          } catch {
+            signal.throwIfAborted();
+            omitted.add(attachment.path);
+          }
+        }
+        if (session?.readsImages === false) {
+          let description: string | undefined;
+          if (
+            images.length &&
+            dependencies.analyzeImages &&
+            !overBudget() &&
+            !context.spendingLimitReached
+          ) {
+            try {
+              description = await untilAborted(
+                dependencies.analyzeImages(images, request, signal, {
+                  ...execution,
+                  onEvent: countUsage,
+                }),
+                signal,
+              );
+            } catch {
+              signal.throwIfAborted();
+            }
+          }
+          for (const path of paths) omitted.add(path);
+          return {
+            images: [],
+            omitted,
+            analysis: description
+              ? untrustedBlock(
+                  'image analysis',
+                  JSON.stringify({ files: paths.map((path) => relative(root, path)), description }),
+                )
+              : undefined,
+          };
+        }
+        return { images, omitted };
+      };
+      const nativeAudio = (attachments: RuntimeContext['attachments'], fallback: string) => {
+        if (!session?.readsAudio || !context.readAudio) return;
+        const files = attachments.flatMap(({ id, mimeType, input }) =>
+          input && id && mimeType.startsWith('audio/') ? [{ id, mimeType }] : [],
+        );
+        return files.length ? { files, fallback } : undefined;
+      };
+      await context.emit('agent_start', 'Main agent', { execution });
+      const opening = agent.open({
+        ...execution,
+        ...(context.model ? { model: context.model } : {}),
+        ...(!context.modelChosen && (context.taskContext || coordinator)
+          ? { lighterEffort: true }
+          : {}),
+        automatic: Boolean(context.automatic),
+        contextRestart: context.contextRestart,
+        ...(context.proactivity ? { restricted: true } : {}),
+        newRequest: !context.resumed,
+        ...(context.scheduleCache ? { scheduleCache: context.scheduleCache } : {}),
+        ...(sessionId === threadId && !context.proactivity && dependencies.keepWarm
+          ? { keepWarm: () => dependencies.keepWarm!(threadId) }
+          : {}),
+        systemPrompt: system,
+        ownerContext: ownerContext(context),
+        compactInstructions,
+        tools,
+        workspace,
+        ...(context.readAudio ? { readAudio: context.readAudio } : {}),
+        timeZone: context.timeZone,
+        runTool: sandboxTool(execution, workspace.path),
+        shouldStop: (results) => {
+          if (deferredPause && !results?.some((result) => result.error !== undefined)) {
+            const pending = deferredPause;
+            deferredPause = undefined;
+            pausePromise = commitPause(
+              pending.reason,
+              pending.message,
+              pending.choices,
+              pending.replyToMessageId,
+            );
+            return true;
+          }
+          if (stopped || finalDelivered) return true;
+          if (progress.stopped(results)) return true;
+          if (checkInBlocked) checkInStrikes++;
+          checkInBlocked = false;
+          return (checkInStopped = checkInStrikes >= 2);
+        },
+        nextMessages:
+          takeMessages &&
+          (async () => {
+            const budget = { left: imageBudget };
+            const messages = [];
+            const incoming = await takeMessages();
+            if (incoming.length) {
+              requestRevision++;
+              finalDelivered = false;
+              context.memoryBrief = undefined;
+              checkInSpent = checkInPlan = checkInStrikes = 0;
+              owed = [...owed, ...incoming.map((message) => message.id)];
+              owedRefused = false;
+            }
+            for (const [index, message] of incoming.entries()) {
+              const batch = { index, total: incoming.length };
+              const { images, omitted, analysis } = await inline(
+                message.attachments,
+                message.text,
+                budget,
+              );
+              const fallback = instruct(steeredInstruction(message, omitted, analysis, batch));
+              const audio = nativeAudio(message.attachments, fallback);
+              messages.push({
+                text: audio
+                  ? instruct(
+                      steeredInstruction(
+                        { ...message, text: message.audioCaption ?? message.text },
+                        omitted,
+                        analysis,
+                        batch,
+                      ),
+                    )
+                  : fallback,
+                images,
+                ...(audio ? { audio } : {}),
+              });
+            }
+            if (messages.length) {
+              pendingReplies = pendingReplies.then(() =>
+                context.emit('steered', '', { execution }).catch(() => {}),
+              );
+              void pendingReplies.catch(() => {});
+            }
+            return messages;
+          }),
+        onEvent: (event) => {
+          countUsage(event);
+          if (
+            finalDelivered &&
+            ['message_start', 'text_delta', 'thinking', 'message_end', 'final'].includes(event.type)
+          )
+            return;
+          if (event.type === 'thinking' && !stopped) {
+            const thought = (dependencies.redactError ?? String)(event.title).replace(/\s+/g, ' ');
+            pendingReplies = pendingReplies.then(() =>
+              context.emit('thought', thought, { execution }).catch(() => {}),
+            );
+            void pendingReplies.catch(() => {});
+          }
+          if (event.type === 'retry' && !stopped) {
+            const retry = `${event.model} failed, trying again (${event.attempt} of ${event.attempts})`;
+            pendingReplies = pendingReplies.then(() =>
+              context.emit('retry', retry, { execution }).catch(() => {}),
+            );
+            void pendingReplies.catch(() => {});
+          }
+          if (event.type === 'fallback' && event.to !== fallbackNoted) {
+            fallbackNoted = event.to;
+            const note = `${event.from} failed, so this used ${event.to}.`;
+            pendingReplies = pendingReplies.then(() =>
+              context.emit('retry', note, { execution }).catch(() => {}),
+            );
+            void pendingReplies.catch(() => {});
+          }
+          if (event.type === 'message_start') {
+            completeStream();
+            streamId = randomUUID();
+            modelError = undefined;
+            contextExhausted = false;
+          }
+          if (event.type === 'message_end') {
+            if (event.status === 'succeeded') {
+              modelError = undefined;
+              modelIncomplete = undefined;
+            }
+            if (event.status === 'incomplete')
+              modelIncomplete = event.contextExhausted ? 'context' : 'output';
+            flushText();
+            const handsOff =
+              !context.taskContext &&
+              !owed.length &&
+              (event.beforeTool === 'task' || (event.beforeTool === 'skills' && !spoke));
+            const text = streamSubmitted || stopped || handsOff ? '' : streamedText.trim();
+            if (
+              text &&
+              !modelError &&
+              (event.status === undefined || event.status === 'succeeded')
+            ) {
+              if (speakNext || owed.length) {
+                queueStreamReply(text, streamId ?? randomUUID());
+                lastNote = '';
+                owed = [];
+              } else {
+                lastNote = text;
+                const step = (dependencies.redactError ?? String)(text.split('\n')[0]!).replace(
+                  /\s+/g,
+                  ' ',
+                );
+                pendingReplies = pendingReplies.then(() =>
+                  context.emit('step', step, { execution }).catch(() => {}),
+                );
+                void pendingReplies.catch(() => {});
+              }
+            }
+            speakNext = false;
+            completeStream();
+          }
+          if (event.type === 'error') {
+            modelError = event.message;
+            contextExhausted = event.contextExhausted === true;
+            modelFailure = event.failure;
+          }
+          if (event.type === 'final') {
+            modelError = undefined;
+            modelIncomplete = undefined;
+            if (context.taskContext) taskResult = event.text;
+            answered ||= Boolean(event.text.trim());
+          }
+          if (stopped || !speaks) return;
+          if (event.type === 'text_delta') {
+            streamId ??= randomUUID();
+            bufferedText += event.text;
+            if (/[.!?\n]\s*$/.test(bufferedText)) flushText();
+          }
+          if (event.type === 'final') {
+            pendingReplies = pendingReplies.then(() =>
+              context.emit('final', '', { execution }).catch(() => {}),
+            );
+            if (taskStartRevision === requestRevision && !owed.length) streamSubmitted = true;
+            else queueStreamReply(event.text, streamId ?? randomUUID());
+          }
+        },
+      });
+      session = await opening;
+      signal.throwIfAborted();
+      const resumed = session.resumed;
+      const compact = session.compactContext === true;
+      const { images, omitted, analysis } = await inline(context.attachments, context.prompt);
+      const requestContext = compact
+        ? {
+            ...context,
+            history: compactHistory(context.history),
+            relatedConversation: undefined,
+            tasks: [],
+            memoryBrief: context.memoryBrief && compactMemory(context.memoryBrief),
+          }
+        : context;
+      const observer = context.proactivity
+        ? observerInstruction(
+            requestContext,
+            resumed && !compact,
+            currentUserTime(context.timeZone),
+            sourceReads,
+          )
+        : undefined;
+      const scheduled =
+        !context.proactivity && context.scheduleCache
+          ? scheduledInstruction(
+              requestContext,
+              resumed && !compact,
+              omitted,
+              currentUserTime(context.timeZone),
+              analysis,
+            )
+          : undefined;
+      const fallback =
+        observer?.text ??
+        scheduled?.text ??
+        instruct(firstInstruction(requestContext, resumed && !compact, omitted, analysis));
+      const audio = nativeAudio(context.attachments, fallback);
+      const nativeContext = audio
+        ? {
+            ...requestContext,
+            prompt: context.audioCaption ?? context.prompt,
+          }
+        : requestContext;
+      await session!.prompt(
+        audio
+          ? instruct(firstInstruction(nativeContext, resumed && !compact, omitted, analysis))
+          : fallback,
+        images,
+        audio,
+        audio ? undefined : (observer?.stable ?? scheduled?.stable),
+      );
+      await pendingReplies;
+      await pausePromise;
+      if (deferredPause && !stopped) {
+        const pending = deferredPause;
+        deferredPause = undefined;
+        await commitPause(
+          pending.reason,
+          pending.message,
+          pending.choices,
+          pending.replyToMessageId,
+        );
+      }
+      signal.throwIfAborted();
+      const toolFailure = progress.failure(dependencies.redactError ?? String);
+      if (toolFailure) throw toolFailure;
+      const paused = () =>
+        `Paused at the ${dollars(context.checkIn!.budgetUsd)} check-in. Reply to keep going.`;
+      if (modelError)
+        throw Object.assign(
+          new (contextExhausted ? ContextLimitError : ModelRequestError)(
+            `The model request failed: ${(dependencies.redactError ?? String)(modelError)}`,
+          ),
+          { failure: modelFailure },
+        );
+      if (modelIncomplete === 'context' && status === 'succeeded')
+        throw new ContextLimitError(
+          `The model response was cut off because its context is full. Choose a model with a larger context in ${appPages['/settings/models']}.`,
+        );
+      if (modelIncomplete && status === 'succeeded')
+        throw new OutputLimitError(
+          `The model response was cut off at its output limit. Say continue to pick up where it stopped, or choose a model with a larger output limit in ${appPages['/settings/models']}.`,
+        );
+      if (stopped && status === 'succeeded') throw new Error('The turn was stopped.');
+      if (status === 'succeeded' && (context.proactivity ? overBudget() : checkInStopped)) {
+        status = 'waiting_user';
+        waitingFor = 'question';
+        waitingMessage = paused();
+        waitingReplyTo = undefined;
+      }
+      if (!context.proactivity && status === 'succeeded' && !answered && !reported && lastNote)
+        await deliverReply(lastNote);
+      const result =
+        context.taskContext && taskResult && taskResult.trim() !== lastReply
+          ? taskResult
+          : undefined;
+      const spokenReply = result?.trim() || lastReply;
+      const answer =
+        context.taskContext && status === 'succeeded'
+          ? finalDelivered
+            ? lastReply || context.taskContext.title
+            : taskResult.trim()
+          : '';
+      waitingForUser = status !== 'succeeded';
+      completed = true;
+      return {
+        status,
+        ...(result ? { result } : {}),
+        ...(spokenReply ? { spokenReply } : {}),
+        ...(answer ? { completed: answer } : {}),
+        ...(waitingFor ? { waitingFor } : {}),
+        ...(waitingMessage ? { message: waitingMessage } : {}),
+        ...(waitingMessage && waitingReplyTo ? { replyToMessageId: waitingReplyTo } : {}),
+        ...(answerChoices ? { answerChoices } : {}),
+        ...(handoffBrowserId ? { handoffBrowserId } : {}),
+      };
+    } finally {
+      stopped = true;
+      completeStream();
+      signal.removeEventListener('abort', abort);
+      try {
+        await Promise.resolve()
+          .then(() => session?.dispose())
+          .catch((error: unknown) => {
+            if (!signal.aborted) throw error;
+          });
+      } finally {
+        await Promise.allSettled([...activeToolCalls]);
+        activeTurns.delete(context.turnId);
+        if (!screened)
+          await context
+            .emit(
+              waitingForUser ? 'agent_waiting' : !completed ? 'agent_failed' : 'agent_complete',
+              'Main agent',
+              { execution },
+            )
+            .catch(() => {});
+        if (sessionId !== threadId && !waitingForUser && (browsed || context.resumed))
+          await computer.clear(browserId).catch(() => {});
+        finished();
+      }
+    }
+  }
 
-[Showing lines 1-1293 of 1817 (50.0KB limit). Use offset=1294 to continue.]
+  return {
+    runTurn,
+    dispose: () => {
+      disposed = true;
+      disposal ??= (async () => {
+        const pending = [...activeTurns.values()];
+        for (const task of pending) task.abort();
+        let failed = false;
+        for (const [name, close] of [
+          ['agent', () => agent.dispose()],
+          ['turns', () => Promise.all(pending.map((task) => task.done))],
+          ['computer', () => computer.dispose()],
+          ['workspace', () => dependencies.workspace.dispose()],
+        ] as const) {
+          if (completedDisposals.has(name)) continue;
+          try {
+            await close();
+            completedDisposals.add(name);
+          } catch {
+            failed = true;
+          }
+        }
+        if (failed) throw new Error('Some runtime resources could not close.');
+      })().catch((error) => {
+        disposal = undefined;
+        throw error;
+      });
+      return disposal;
+    },
+  };
+}

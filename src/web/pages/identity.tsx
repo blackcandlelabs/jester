@@ -46,16 +46,16 @@ export function Identity() {
         </Field>
         <Field label="Values">
           <ul>
-            {document.values.map((value) => (
-              <li key={value}>{value}</li>
+            {document.values.map((value, index) => (
+              <li key={`${index}-${value}`}>{value}</li>
             ))}
           </ul>
         </Field>
         {document.boundaries.length > 0 && (
           <Field label="Boundaries">
             <ul>
-              {document.boundaries.map((boundary) => (
-                <li key={boundary}>{boundary}</li>
+              {document.boundaries.map((boundary, index) => (
+                <li key={`${index}-${boundary}`}>{boundary}</li>
               ))}
             </ul>
           </Field>
@@ -64,8 +64,8 @@ export function Identity() {
         {document.working_style.length > 0 && (
           <Field label="Working style">
             <ul>
-              {document.working_style.map((style) => (
-                <li key={style}>{style}</li>
+              {document.working_style.map((style, index) => (
+                <li key={`${index}-${style}`}>{style}</li>
               ))}
             </ul>
           </Field>

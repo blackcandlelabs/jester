@@ -12,7 +12,8 @@ const line = (min: number, max: number) =>
     .min(min)
     .max(max)
     .refine(
-      (value) => !/[\r\n\t\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e]/.test(value),
+      (value) =>
+        !/[\r\n\t\u0000-\u001f\u007f-\u009f\u200b-\u200c\u200e-\u200f\u202a-\u202e]/.test(value),
       {
         message: 'must be a single line without control characters',
       },
@@ -117,11 +118,13 @@ export function renderIdentity(
       : '',
     document.notes ? `Notes: ${document.notes}` : '',
   ].filter(Boolean);
-  let text = sections.join('\n\n');
-  if (text.length > identityLimits.rendered) {
-    text = `${text.slice(0, identityLimits.rendered - 21)}\n[identity truncated]`;
-  }
-  return `${text}\n`;
+  const text = sections.join('\n\n');
+  if (text.length < identityLimits.rendered) return `${text}\n`;
+  const suffix = '\n[identity truncated]\n';
+  const prefix = text
+    .slice(0, identityLimits.rendered - suffix.length)
+    .replace(/[\uD800-\uDBFF]$/, '');
+  return prefix + suffix;
 }
 
 export type IdentityView = {

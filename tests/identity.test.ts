@@ -4,6 +4,7 @@ import test, { describe } from 'node:test';
 import {
   canonicalIdentity,
   identitySeed,
+  identityLimits,
   parseIdentity,
   renderIdentity,
   type IdentityDocument,
@@ -27,6 +28,12 @@ describe('identity document', () => {
       /Identity summary/,
     );
     assert.throws(() => parseIdentity({ ...identitySeed, name: '' }), /Identity name/);
+  });
+
+  test('accepts joined emoji while rejecting bidi overrides', () => {
+    const name = '👨‍👩‍👧';
+    assert.equal(parseIdentity({ ...identitySeed, name }).name, name);
+    assert.throws(() => parseIdentity({ ...identitySeed, name: 'a\u202eb' }), /Identity name/);
   });
 
   test('canonical bytes and etag are stable across key order', () => {
@@ -71,6 +78,22 @@ describe('identity renderer', () => {
     assert.ok(text.indexOf('Background:') < text.indexOf('Working style:'));
     assert.ok(!text.includes('Notes:'));
     assert.ok(text.endsWith('\n'));
+  });
+
+  test('truncates within the limit without leaving a lone surrogate', () => {
+    for (const pad of ['', 'x']) {
+      const document = parseIdentity({
+        ...identitySeed,
+        summary: pad + '😀'.repeat(130),
+        boundaries: Array(8).fill('😀'.repeat(80)),
+        working_style: Array(8).fill('😀'.repeat(80)),
+        background: '😀'.repeat(300),
+      });
+      const text = renderIdentity(document, meta);
+      assert.ok(text.length <= identityLimits.rendered);
+      assert.equal(text, Buffer.from(text).toString());
+      assert.ok(text.endsWith('[identity truncated]\n'));
+    }
   });
 
   test('same input renders byte-identical output', () => {
