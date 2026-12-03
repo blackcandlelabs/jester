@@ -5,10 +5,20 @@ import { createTrustReview } from '../src/server/trust-review.ts';
 import { trustBasis, trustDecision } from '../src/server/trust-basis.ts';
 
 test('Jev keeps action data out of the owner proof and blocks failures without an LLM', async (t) => {
-  for (const provider of ['openrouter', 'typesafe'] as const)
+  for (const provider of ['openrouter', 'typesafe', 'opencode-go'] as const)
     await t.test(provider, async () => {
-      const requested = provider === 'openrouter' ? 'typesafe/jev-1.14' : 'jev-1.14.0';
-      const served = provider === 'openrouter' ? 'typesafe/jev-1.14-20261014' : requested;
+      const requested =
+        provider === 'openrouter'
+          ? 'typesafe/jev-1.14'
+          : provider === 'opencode-go'
+            ? 'jev-1.14'
+            : 'jev-1.14.0';
+      const served =
+        provider === 'openrouter'
+          ? 'typesafe/jev-1.14-20261014'
+          : provider === 'opencode-go'
+            ? 'jev-1.14'
+            : requested;
       const words = {
         userMessages: [
           { at: '2026-11-03T09:00:00Z', text: 'Send the test report to qa@example.test.' },
@@ -36,8 +46,10 @@ test('Jev keeps action data out of the owner proof and blocks failures without a
             model: failure === 'connection' && requests === 1 ? 'jev-unknown' : requested,
           };
         },
-        fetch: async (_url, init) => {
+        fetch: async (url, init) => {
           requests++;
+          if (provider === 'opencode-go')
+            assert.equal(String(url), 'https://opencode.ai/inference/go/systemone/v1/systemone');
           const request = JSON.parse(String(init?.body));
           const primary = 'trust' in request.questions;
           if (failure === 'http') return new Response('', { status: 503 });
@@ -941,3 +953,132 @@ function withOwnerIds<
     userMessages: words.userMessages?.map((message, index) => ({ ...message, id: ids[index] })),
   };
 }
+
+test('opencode-go accepts the Jev 1.14 served model aliases', async () => {
+  const { checkJevModel } = await import('../src/server/trust-jev.ts');
+  const selection = { provider: 'opencode-go', model: 'jev-1.14' };
+  const answer = {
+    choice: 'message:0',
+    probability: 1,
+    model: { provider: 'opencode-go', requested: 'jev-1.14', served: 'jev-1.14' },
+  };
+  for (const served of ['jev-1.14', 'jev-1.14.0', 'jev-1.14-20261014', 'jev-1.14-2026-10-14'])
+    assert.equal(
+      checkJevModel({ ...answer, model: { ...answer.model, served } }, selection).model.served,
+      served,
+    );
+  for (const served of ['jev-1.13', 'jev-1.15', 'jev-1.14.1', 'typesafe/jev-1.14']) {
+    const swapped = { ...answer, model: { ...answer.model, served } };
+    assert.throws(
+      () => checkJevModel(swapped, selection),
+      /The trust decision model changed \(opencode-go requested jev-1\.14/,
+    );
+  }
+});
+
+test('an OpenCode Go alias decision call is priced', async () => {
+  let settled: number | null | undefined;
+  const reports: Array<{ costUsd?: number | null; pricing?: string }> = [];
+  const decisions = createDecisionModel({
+    configured: () => true,
+    resolve: async () => ({ provider: 'opencode-go', key: 'fixture', model: 'jev-1.14.0' }),
+    fetch: async () =>
+      Response.json({
+        answers: { trajectory: { type: 'choice', choice: 'false' } },
+        usage: { input_tokens: 1000 },
+        model: 'jev-1.14.0',
+      }),
+    reserve: async () => async (costUsd) => {
+      settled = costUsd;
+    },
+  });
+  await decisions.check(
+    {
+      instructions: 'Apply policy.',
+      input: {},
+      question: { name: 'trajectory', choices: [{ value: false, description: 'Ask.' }] },
+    },
+    undefined,
+    (report) => reports.push(report as { costUsd?: number | null; pricing?: string }),
+  );
+  assert.equal(reports[0]?.pricing, 'sdk_estimate');
+  assert.ok((reports[0]?.costUsd ?? 0) > 0);
+  assert.equal(settled, reports[0]?.costUsd);
+});
+
+test('decision routing prefers a direct TypeSafe key, then OpenCode Go, then OpenRouter', async (t) => {
+  const requests: Array<{ url: string; model: string; key: string | null }> = [];
+  t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url).includes('/models/user'))
+      return Response.json({
+        data: [
+          {
+            id: 'typesafe/jev-1.14',
+            architecture: { input_modalities: ['text'], output_modalities: ['decisions'] },
+            endpoints: ['/api/alpha/decisions'],
+          },
+        ],
+      });
+    const body = JSON.parse(String(init?.body));
+    requests.push({
+      url: String(url),
+      model: body.model,
+      key: new Headers(init?.headers).get('authorization'),
+    });
+    return Response.json({
+      answers: { trajectory: { type: 'choice', choice: 'false' } },
+      usage: { input_tokens: 1 },
+      model: 'jev-1.14',
+    });
+  });
+  const { createDefaultAdapters } = await import('../src/server/composition.ts');
+  const keys = new Map([
+    ['opencode-go', 'fixture-opencode-go'],
+    ['openrouter', 'fixture-router'],
+  ]);
+  const check = (adapters: ReturnType<typeof createDefaultAdapters>) =>
+    adapters.trustDecisions!.check({
+      instructions: 'Apply policy.',
+      input: {},
+      question: { name: 'trajectory', choices: [{ value: false, description: 'Ask.' }] },
+    });
+  const adapters = createDefaultAdapters({
+    NOD_TRUST_MODEL: 'decision',
+    NOD_FEEDBACK_ENABLED: 'false',
+  });
+  adapters.models!.setRequestBudget(async () => async () => {});
+  adapters.models!.hasApiKey = (provider) => keys.has(provider);
+  adapters.models!.apiKey = async (provider) => keys.get(provider);
+  await check(adapters);
+  assert.deepEqual(requests.at(-1), {
+    url: 'https://opencode.ai/inference/go/systemone/v1/systemone',
+    model: 'jev-1.14',
+    key: 'Bearer fixture-opencode-go',
+  });
+
+  const direct = createDefaultAdapters({
+    NOD_TRUST_MODEL: 'decision',
+    TYPESAFE_API_KEY: 'fixture-typesafe',
+    NOD_FEEDBACK_ENABLED: 'false',
+  });
+  direct.models!.setRequestBudget(async () => async () => {});
+  direct.models!.hasApiKey = (provider) => keys.has(provider);
+  direct.models!.apiKey = async (provider) => keys.get(provider);
+  await check(direct);
+  assert.deepEqual(requests.at(-1), {
+    url: 'https://api.typesafe.ai/v1/systemone',
+    model: 'jev-1.14.0',
+    key: 'Bearer fixture-typesafe',
+  });
+
+  keys.delete('opencode-go');
+  await check(adapters);
+  assert.equal(requests.at(-1)?.url, 'https://openrouter.ai/api/alpha/decisions');
+  assert.equal(requests.at(-1)?.model, 'typesafe/jev-1.14');
+
+  keys.set('opencode-go', 'fixture-opencode-go');
+  adapters.models!.apiKey = async (provider) =>
+    provider === 'opencode-go' ? undefined : keys.get(provider);
+  await assert.rejects(check(adapters), /The trust model connection is unavailable/);
+  assert.equal(requests.at(-1)?.key, 'Bearer fixture-router');
+});

@@ -1,13 +1,14 @@
 import { z } from 'zod';
 import type { DecisionModel, DecisionQuestion } from '../ports/decisions.ts';
 import type { ModelAccess } from '../ports/models.ts';
+import { isJev14Served } from '../shared/jev.ts';
 import type { OpenAIRegion } from '../shared/models.ts';
 import { openAIBaseUrl, openAIRequestError } from './openai/api.ts';
 import { nodFetch } from './attribution.ts';
 import { ModelServiceError } from './model-error.ts';
 
 export type DecisionConnection = {
-  provider: 'openai' | 'openrouter' | 'typesafe';
+  provider: 'openai' | 'openrouter' | 'typesafe' | 'opencode-go';
   key: string;
   model?: string;
   region?: OpenAIRegion;
@@ -23,6 +24,11 @@ const services = {
   typesafe: {
     url: 'https://api.typesafe.ai/v1/systemone',
     model: 'jev-1.13.0',
+    rate: 0.042,
+  },
+  'opencode-go': {
+    url: 'https://opencode.ai/inference/go/systemone/v1/systemone',
+    model: 'jev-1.14',
     rate: 0.042,
   },
 };
@@ -210,7 +216,8 @@ export function createDecisionModel(options: {
       const priced =
         model === service.model ||
         (connection.provider === 'typesafe' && model === 'jev-1.14.0') ||
-        (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14');
+        (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14') ||
+        (connection.provider === 'opencode-go' && isJev14Served(model));
       const id = crypto.randomUUID();
       let usage: z.infer<typeof usageSchema> | undefined;
       let status: 'succeeded' | 'failed' | 'cancelled' = 'failed';

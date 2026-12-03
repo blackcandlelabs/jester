@@ -326,12 +326,13 @@ The small checker can have API costs. A free OpenRouter selection does not start
 Decision mode selects the first available option in this order:
 
 1. Direct TypeSafe Jev 1.14 with `TYPESAFE_API_KEY`.
-2. Jev 1.14 through OpenRouter.
-3. Perplexity Decider 1.2 through OpenRouter.
-4. OpenAI Decisions with an OpenAI API key, or through OpenRouter.
-5. The same small LLM as `llm` mode, when none of these decision models is available.
+2. Jev 1.14 through OpenCode Go (`jev-1.14`, including its dated model aliases).
+3. Jev 1.14 through OpenRouter.
+4. Perplexity Decider 1.2 through OpenRouter.
+5. OpenAI Decisions with an OpenAI API key, or through OpenRouter.
+6. The same small LLM as `llm` mode, when none of these decision models is available.
 
-These keys can come from a connection other than your chat model. ChatGPT subscription credentials never go to a decision service. Nod uses OpenRouter's decision-model list for your key, which applies your provider, privacy and access settings. This list is cached for five minutes. A failed lookup blocks the check. Nod keeps one provider for all steps of each check. A failed or uncertain decision never switches the checker to an LLM.
+These keys can come from a connection other than your chat model. A connected OpenCode Go API key is used with the System One decision endpoint, and each call is charged to that key's OpenCode Go allowance. Nod records it at the Jev decision rate of $0.042 per million input tokens, which is an estimate: it has not been checked against an OpenCode Go bill. Because OpenCode Go comes before OpenRouter in this order, a connected OpenCode Go key is used even if it cannot serve decisions, and Nod does not ask the endpoint first whether it can. Nod accepts the served model IDs `jev-1.14` and `jev-1.14.0`, each with an optional date suffix in `YYYYMMDD` or `YYYY-MM-DD` form, and rejects every other served ID. That list is inferred from the provider's naming convention, not confirmed against a live reply. A key that cannot serve decisions, or a reply that names another model, fails the check instead of falling through to another provider. ChatGPT subscription credentials never go to a decision service. Nod uses OpenRouter's decision-model list for your key, which applies your provider, privacy and access settings. This list is cached for five minutes. A failed lookup blocks the check. Nod keeps one provider for all steps of each check. A failed or uncertain decision never switches the checker to an LLM.
 
 ```sh title=".env"
 NOD_TRUST_MODEL=decision
@@ -368,6 +369,8 @@ Pick a capable checker if Nod acts for you. See the [trust check](/trust/approva
 | OpenAI API key         | GPT Decisions (`gpt-6-luna`) with the same key         |
 | OpenRouter             | Jev (`typesafe/jev-1.13`) with the same OpenRouter key |
 | Every other connection | Your connection's smaller background model             |
+
+OpenCode Go is not used for these checks: its System One endpoint has not been confirmed against a Go key, so a Go connection uses its smaller background model here.
 
 These calls are billed through the connection that runs them. GPT Decisions is paid API use, separate from a ChatGPT subscription. OpenRouter sends the checks to TypeSafe, even when you selected a chat model from another provider. See [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) and [Jev on OpenRouter](https://openrouter.ai/blog/insights/what-is-jev/).
 

@@ -15,6 +15,7 @@ import { trustFacts, trustTimeZone } from './trust-facts.ts';
 import { jevPolicy } from './trust-jev-policy.ts';
 import model from './trust-jev-model.json' with { type: 'json' };
 import { jevEffectsRequest } from './trust-jev-effects.ts';
+import { jev14ServedPattern } from '../shared/jev.ts';
 import {
   checkJevTimes,
   jevTimeQuestions,
@@ -78,9 +79,21 @@ const predicate = (name: string, instructions: string): DecisionQuestion => ({
 export function isJev(selection: DecisionSelection) {
   return (
     (selection.provider === 'typesafe' && selection.model === 'jev-1.14.0') ||
-    (selection.provider === 'openrouter' && selection.model === 'typesafe/jev-1.14')
+    (selection.provider === 'openrouter' && selection.model === 'typesafe/jev-1.14') ||
+    (selection.provider === 'opencode-go' && selection.model === 'jev-1.14')
   );
 }
+
+// This pattern is inferred from the provider naming convention because the
+// OpenCode Go endpoint's exact reply has not been recorded yet.
+// It allows jev-1.14, an optional .0, and an optional date in YYYYMMDD or
+// YYYY-MM-DD form. Every other served ID fails.
+const jev14Served = jev14ServedPattern;
+const servedModels: Record<string, (served: string) => boolean> = {
+  typesafe: (served) => served === 'jev-1.14.0',
+  openrouter: (served) => served === 'typesafe/jev-1.14-20261014',
+  'opencode-go': (served) => jev14Served.test(served),
+};
 
 export function checkJevModel(raw: unknown, selection: DecisionSelection) {
   const answer = decisionSchema.parse(raw);
@@ -88,10 +101,11 @@ export function checkJevModel(raw: unknown, selection: DecisionSelection) {
     !isJev(selection) ||
     answer.model.provider !== selection.provider ||
     answer.model.requested !== selection.model ||
-    answer.model.served !==
-      (selection.provider === 'typesafe' ? 'jev-1.14.0' : 'typesafe/jev-1.14-20261014')
+    !servedModels[selection.provider]?.(answer.model.served)
   )
-    throw new Error('The trust decision model changed.');
+    throw new Error(
+      `The trust decision model changed (${selection.provider} requested ${selection.model} and reported ${answer.model.provider}/${answer.model.served}).`,
+    );
   return answer;
 }
 
