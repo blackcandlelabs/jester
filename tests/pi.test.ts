@@ -3641,7 +3641,7 @@ test('decision routing uses the selected connection and never sends subscription
   const models = adapters.models!;
   models.setRequestBudget(async () => async () => {});
   let selected: {
-    provider: 'openai' | 'openrouter' | 'anthropic' | 'compatible';
+    provider: 'openai' | 'openrouter' | 'opencode-go' | 'anthropic' | 'compatible';
     method: 'api_key' | 'oauth' | 'subscription';
     key: string;
     region?: 'eu';
@@ -3691,6 +3691,8 @@ test('decision routing uses the selected connection and never sends subscription
   assert.deepEqual(await check(), { answer: false });
   selected = { provider: 'openrouter', method: 'oauth', key: 'fixture-owner-two-key' };
   assert.deepEqual(await check(), { answer: false });
+  selected = { provider: 'opencode-go', method: 'api_key', key: 'fixture-opencode-go-key' };
+  assert.deepEqual(await check(), { answer: false });
   selected = { provider: 'openai', method: 'api_key', key: 'fixture-rotated-key' };
   assert.deepEqual(await check(), { answer: false });
   const count = reads;
@@ -3706,6 +3708,10 @@ test('decision routing uses the selected connection and never sends subscription
   assert.deepEqual(requests, [
     { url: 'https://eu.api.openai.com/v1/decisions', key: 'Bearer fixture-owner-one-key' },
     { url: 'https://openrouter.ai/api/alpha/decisions', key: 'Bearer fixture-owner-two-key' },
+    {
+      url: 'https://opencode.ai/inference/go/systemone/v1/systemone',
+      key: 'Bearer fixture-opencode-go-key',
+    },
     { url: 'https://api.openai.com/v1/decisions', key: 'Bearer fixture-rotated-key' },
   ]);
   const overridden = createDefaultAdapters({

@@ -31,6 +31,7 @@ const services = {
     rate: 0.042,
   },
 };
+const jev14Model = /^jev-1\.14(?:\.0)?(?:-\d{8})?$/;
 const usageSchema = z.object({
   input_tokens: z.number().int().nonnegative(),
   output_tokens: z.number().int().nonnegative().default(0),
@@ -215,7 +216,8 @@ export function createDecisionModel(options: {
       const priced =
         model === service.model ||
         (connection.provider === 'typesafe' && model === 'jev-1.14.0') ||
-        (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14');
+        (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14') ||
+        (connection.provider === 'opencode-go' && jev14Model.test(model));
       const id = crypto.randomUUID();
       let usage: z.infer<typeof usageSchema> | undefined;
       let status: 'succeeded' | 'failed' | 'cancelled' = 'failed';

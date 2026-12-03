@@ -83,10 +83,11 @@ export function isJev(selection: DecisionSelection) {
   );
 }
 
-const servedModels: Record<string, readonly string[]> = {
-  typesafe: ['jev-1.14.0'],
-  openrouter: ['typesafe/jev-1.14-20261014'],
-  'opencode-go': ['jev-1.14'],
+const jev14Served = /^jev-1\.14(?:\.0)?(?:-\d{8})?$/;
+const servedModels: Record<string, (served: string) => boolean> = {
+  typesafe: (served) => served === 'jev-1.14.0',
+  openrouter: (served) => served === 'typesafe/jev-1.14-20261014',
+  'opencode-go': (served) => jev14Served.test(served),
 };
 
 export function checkJevModel(raw: unknown, selection: DecisionSelection) {
@@ -95,7 +96,7 @@ export function checkJevModel(raw: unknown, selection: DecisionSelection) {
     !isJev(selection) ||
     answer.model.provider !== selection.provider ||
     answer.model.requested !== selection.model ||
-    !servedModels[selection.provider]?.includes(answer.model.served)
+    !servedModels[selection.provider]?.(answer.model.served)
   )
     throw new Error('The trust decision model changed.');
   return answer;
