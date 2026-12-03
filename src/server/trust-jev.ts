@@ -14,7 +14,6 @@ import {
 import { trustFacts, trustTimeZone } from './trust-facts.ts';
 import { jevPolicy } from './trust-jev-policy.ts';
 import model from './trust-jev-model.json' with { type: 'json' };
-import { isJev14Served } from '../shared/jev.ts';
 import { jevEffectsRequest } from './trust-jev-effects.ts';
 import {
   checkJevTimes,
@@ -84,10 +83,14 @@ export function isJev(selection: DecisionSelection) {
   );
 }
 
+// The OpenCode Go endpoint has not been called yet, so this pattern is inferred
+// From the provider naming convention. It allows jev-1.14, an optional .0, and
+// An optional date in YYYYMMDD or YYYY-MM-DD form. Every other served ID fails.
+const jev14Served = /^jev-1\.14(?:\.0)?(?:-(?:\d{8}|\d{4}-\d{2}-\d{2}))?$/;
 const servedModels: Record<string, (served: string) => boolean> = {
   typesafe: (served) => served === 'jev-1.14.0',
   openrouter: (served) => served === 'typesafe/jev-1.14-20261014',
-  'opencode-go': isJev14Served,
+  'opencode-go': (served) => jev14Served.test(served),
 };
 
 export function checkJevModel(raw: unknown, selection: DecisionSelection) {
