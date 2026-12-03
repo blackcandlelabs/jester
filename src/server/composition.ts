@@ -497,8 +497,7 @@ export function createDefaultAdapters(
         return { provider: 'typesafe', key: env.TYPESAFE_API_KEY.trim(), model: 'jev-1.14.0' };
       if (models.hasApiKey('opencode-go')) {
         const key = await models.apiKey('opencode-go');
-        if (!key) throw new Error('The trust model connection is unavailable.');
-        return { provider: 'opencode-go', key, model: 'jev-1.14' };
+        if (key) return { provider: 'opencode-go', key, model: 'jev-1.14' };
       }
       let routerKey: string | undefined;
       let available: Set<string> | undefined;

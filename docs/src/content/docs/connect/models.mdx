@@ -332,7 +332,7 @@ Decision mode selects the first available option in this order:
 5. OpenAI Decisions with an OpenAI API key, or through OpenRouter.
 6. The same small LLM as `llm` mode, when none of these decision models is available.
 
-These keys can come from a connection other than your chat model. A connected OpenCode Go API key is used with the System One decision endpoint, and its Go allowance is billed at $0.042 per million input tokens. Nod accepts the Jev 1.14 model IDs that endpoint reports, including dated aliases. ChatGPT subscription credentials never go to a decision service. Nod uses OpenRouter's decision-model list for your key, which applies your provider, privacy and access settings. This list is cached for five minutes. A failed lookup blocks the check. Nod keeps one provider for all steps of each check. A failed or uncertain decision never switches the checker to an LLM.
+These keys can come from a connection other than your chat model. A connected OpenCode Go API key is used with the System One decision endpoint, and each call is charged to that key's OpenCode Go allowance. Nod records it at the Jev decision rate of $0.042 per million input tokens, which is an estimate: it has not been checked against an OpenCode Go bill. Nod accepts the Jev 1.14 model IDs that endpoint reports, including dated aliases. ChatGPT subscription credentials never go to a decision service. Nod uses OpenRouter's decision-model list for your key, which applies your provider, privacy and access settings. This list is cached for five minutes. A failed lookup blocks the check. Nod keeps one provider for all steps of each check. A failed or uncertain decision never switches the checker to an LLM.
 
 ```sh title=".env"
 NOD_TRUST_MODEL=decision

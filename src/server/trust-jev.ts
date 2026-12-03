@@ -14,6 +14,7 @@ import {
 import { trustFacts, trustTimeZone } from './trust-facts.ts';
 import { jevPolicy } from './trust-jev-policy.ts';
 import model from './trust-jev-model.json' with { type: 'json' };
+import { isJev14Served } from '../shared/jev.ts';
 import { jevEffectsRequest } from './trust-jev-effects.ts';
 import {
   checkJevTimes,
@@ -83,11 +84,10 @@ export function isJev(selection: DecisionSelection) {
   );
 }
 
-const jev14Served = /^jev-1\.14(?:\.0)?(?:-\d{8})?$/;
 const servedModels: Record<string, (served: string) => boolean> = {
   typesafe: (served) => served === 'jev-1.14.0',
   openrouter: (served) => served === 'typesafe/jev-1.14-20261014',
-  'opencode-go': (served) => jev14Served.test(served),
+  'opencode-go': isJev14Served,
 };
 
 export function checkJevModel(raw: unknown, selection: DecisionSelection) {

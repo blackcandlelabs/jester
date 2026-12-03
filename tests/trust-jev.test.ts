@@ -962,7 +962,7 @@ test('opencode-go accepts the Jev 1.14 served model aliases', async () => {
     probability: 1,
     model: { provider: 'opencode-go', requested: 'jev-1.14', served: 'jev-1.14' },
   };
-  for (const served of ['jev-1.14', 'jev-1.14.0', 'jev-1.14-20261014'])
+  for (const served of ['jev-1.14', 'jev-1.14.0', 'jev-1.14-20261014', 'jev-1.14-2026-10-14'])
     assert.equal(
       checkJevModel({ ...answer, model: { ...answer.model, served } }, selection).model.served,
       served,
@@ -1042,4 +1042,12 @@ test('decision routing prefers a direct TypeSafe key, then OpenCode Go, then Ope
   await check(adapters);
   assert.equal(requests.at(-1)?.url, 'https://openrouter.ai/api/alpha/decisions');
   assert.equal(requests.at(-1)?.model, 'typesafe/jev-1.14');
+
+  keys.set('opencode-go', 'fixture-opencode-go');
+  adapters.models!.apiKey = async (provider) =>
+    provider === 'opencode-go' ? undefined : keys.get(provider);
+  await check(adapters);
+  assert.equal(requests.at(-1)?.url, 'https://openrouter.ai/api/alpha/decisions');
+  assert.equal(requests.at(-1)?.model, 'typesafe/jev-1.14');
+  assert.equal(requests.at(-1)?.key, 'Bearer fixture-router');
 });

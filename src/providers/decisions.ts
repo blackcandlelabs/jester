@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { DecisionModel, DecisionQuestion } from '../ports/decisions.ts';
 import type { ModelAccess } from '../ports/models.ts';
+import { isJev14Served } from '../shared/jev.ts';
 import type { OpenAIRegion } from '../shared/models.ts';
 import { openAIBaseUrl, openAIRequestError } from './openai/api.ts';
 import { nodFetch } from './attribution.ts';
@@ -31,7 +32,6 @@ const services = {
     rate: 0.042,
   },
 };
-const jev14Model = /^jev-1\.14(?:\.0)?(?:-\d{8})?$/;
 const usageSchema = z.object({
   input_tokens: z.number().int().nonnegative(),
   output_tokens: z.number().int().nonnegative().default(0),
@@ -217,7 +217,7 @@ export function createDecisionModel(options: {
         model === service.model ||
         (connection.provider === 'typesafe' && model === 'jev-1.14.0') ||
         (connection.provider === 'openrouter' && model === 'typesafe/jev-1.14') ||
-        (connection.provider === 'opencode-go' && jev14Model.test(model));
+        (connection.provider === 'opencode-go' && isJev14Served(model));
       const id = crypto.randomUUID();
       let usage: z.infer<typeof usageSchema> | undefined;
       let status: 'succeeded' | 'failed' | 'cancelled' = 'failed';
