@@ -969,8 +969,41 @@ test('opencode-go accepts the Jev 1.14 served model aliases', async () => {
     );
   for (const served of ['jev-1.13', 'jev-1.15', 'jev-1.14.1', 'typesafe/jev-1.14']) {
     const swapped = { ...answer, model: { ...answer.model, served } };
-    assert.throws(() => checkJevModel(swapped, selection), /The trust decision model changed/);
+    assert.throws(
+      () => checkJevModel(swapped, selection),
+      /The trust decision model changed \(opencode-go requested jev-1\.14/,
+    );
   }
+});
+
+test('an OpenCode Go alias decision call is priced', async () => {
+  let settled: number | null | undefined;
+  const reports: Array<{ costUsd?: number | null; pricing?: string }> = [];
+  const decisions = createDecisionModel({
+    configured: () => true,
+    resolve: async () => ({ provider: 'opencode-go', key: 'fixture', model: 'jev-1.14.0' }),
+    fetch: async () =>
+      Response.json({
+        answers: { trajectory: { type: 'choice', choice: 'false' } },
+        usage: { input_tokens: 1000 },
+        model: 'jev-1.14.0',
+      }),
+    reserve: async () => async (costUsd) => {
+      settled = costUsd;
+    },
+  });
+  await decisions.check(
+    {
+      instructions: 'Apply policy.',
+      input: {},
+      question: { name: 'trajectory', choices: [{ value: false, description: 'Ask.' }] },
+    },
+    undefined,
+    (report) => reports.push(report as { costUsd?: number | null; pricing?: string }),
+  );
+  assert.equal(reports[0]?.pricing, 'sdk_estimate');
+  assert.ok((reports[0]?.costUsd ?? 0) > 0);
+  assert.equal(settled, reports[0]?.costUsd);
 });
 
 test('decision routing prefers a direct TypeSafe key, then OpenCode Go, then OpenRouter', async (t) => {
@@ -1046,8 +1079,6 @@ test('decision routing prefers a direct TypeSafe key, then OpenCode Go, then Ope
   keys.set('opencode-go', 'fixture-opencode-go');
   adapters.models!.apiKey = async (provider) =>
     provider === 'opencode-go' ? undefined : keys.get(provider);
-  await check(adapters);
-  assert.equal(requests.at(-1)?.url, 'https://openrouter.ai/api/alpha/decisions');
-  assert.equal(requests.at(-1)?.model, 'typesafe/jev-1.14');
+  await assert.rejects(check(adapters), /The trust model connection is unavailable/);
   assert.equal(requests.at(-1)?.key, 'Bearer fixture-router');
 });
