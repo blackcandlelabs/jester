@@ -43,7 +43,7 @@ import {
   workOriginSql,
   taskMessageSql,
 } from './turn-chain.ts';
-import { dataRoot, databaseUrl, ownerId } from './config.ts';
+import { dataRoot, databaseUrl, ownerId, turnLimitMinutes } from './config.ts';
 import { delta, refresh, working } from './events.ts';
 import {
   artifactView,
@@ -93,7 +93,8 @@ const queue = 'thread-drain';
 const cardInteractions = createCardInteractions(pool, ownerId);
 const turnLeaseMs = 60_000;
 const turnHeartbeatMs = 20_000;
-const turnMaxWallClockMs = 30 * 60_000;
+const turnMaxMinutes = turnLimitMinutes();
+const turnMaxWallClockMs = turnMaxMinutes * 60_000;
 const maxReadOnlyRetries = 1;
 const readOnlyRetryDelayMs = 2_000;
 const rasterTypes = new Set([
@@ -3192,7 +3193,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       await failTurn(
         turnId,
         dependencies.present,
-        'This turn reached its 30-minute runtime limit and was stopped.',
+        `This turn reached its ${turnMaxMinutes}-minute runtime limit and was stopped.`,
         { expected: true, failure: 'unknown' },
       );
       return;
@@ -3212,7 +3213,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         await failTurn(
           turnId,
           dependencies.present,
-          'This turn reached its 30-minute runtime limit and was stopped.',
+          `This turn reached its ${turnMaxMinutes}-minute runtime limit and was stopped.`,
           { expected: true, failure: 'unknown' },
         );
         return;
