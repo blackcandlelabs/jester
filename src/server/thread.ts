@@ -998,8 +998,7 @@ export async function submitUserMessage(
           );
     await assertReplyTarget(client, thread.id, options.replyToMessageId, true);
     if (confirmed && 'turnId' in confirmed) return confirmed;
-
-[2390 more lines in file. Use offset=1001 to continue.]    if (options.approvalAnswer)
+    if (options.approvalAnswer)
       throw Object.assign(httpError('This approval is no longer waiting for an answer.', 409), {
         code: 'approval_unavailable',
       });
@@ -1999,8 +1998,7 @@ async function drainThread(threadId: string, dependencies: ThreadDependencies) {
     const execute = () => executeTurn(turn, dependencies);
     const work = (
       dependencies.observeTurn
-
-[1390 more lines in file. Use offset=2001 to continue.]        ? dependencies.observeTurn(turn.id, execute, turn.session_id)
+        ? dependencies.observeTurn(turn.id, execute, turn.session_id)
         : execute()
     )
       .catch((error) => logFailure('turn_unfinished', error, { threadId, turnId: turn.id }))
@@ -3000,8 +2998,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         const read = dependencies.readArtifact;
         if (!read) throw new Error('Workspace file delivery is unavailable.');
         const artifact = await current((client) =>
-
-[390 more lines in file. Use offset=3001 to continue.]          artifacts.publishArtifact(
+          artifacts.publishArtifact(
             threadId,
             taskContext
               ? posix.resolve(`/workspace/${threadId}/tasks/${taskContext.id}`, path)
