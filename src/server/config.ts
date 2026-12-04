@@ -40,3 +40,15 @@ export function configuration(overrides: Partial<Configuration> = {}): Configura
     ...overrides,
   };
 }
+
+const defaultTurnLimitMinutes = 30;
+const minimumTurnLimitMinutes = 1;
+const maximumTurnLimitMinutes = 24 * 60;
+
+export function turnLimitMinutes(
+  value: string | undefined = process.env.NOD_TURN_MAX_MINUTES,
+): number {
+  const minutes = Number(value);
+  if (!Number.isFinite(minutes) || minutes <= 0) return defaultTurnLimitMinutes;
+  return Math.min(maximumTurnLimitMinutes, Math.max(minimumTurnLimitMinutes, Math.round(minutes)));
+}
