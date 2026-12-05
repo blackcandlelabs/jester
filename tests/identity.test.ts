@@ -5,11 +5,14 @@ import {
   canonicalIdentity,
   identitySeed,
   identityLimits,
+  diffIdentity,
   parseIdentity,
   renderIdentity,
   type IdentityDocument,
 } from '../src/shared/identity.ts';
 import { systemPrompt } from '../src/runtime/prompt.ts';
+import type { Pool } from 'pg';
+import { createIdentityService } from '../src/server/identity.ts';
 
 const clone = (value: IdentityDocument) => structuredClone(value);
 
@@ -121,5 +124,44 @@ describe('identity in the system prompt', () => {
     const workspace = { instructions: '' } as never;
     const prompt = systemPrompt(workspace, undefined, undefined, false);
     assert.ok(!prompt.includes('Agent identity'));
+  });
+});
+
+describe('identity proposals', () => {
+  test('the diff reports only changed fields, with before and after values', () => {
+    const before = parseIdentity(identitySeed);
+    const after = parseIdentity({
+      ...clone(before),
+      name: 'Jester',
+      voice: { ...before.voice, humor: 'none' },
+    });
+    assert.deepEqual(diffIdentity(before, after), [
+      { field: 'name', before: 'Nod', after: 'Jester' },
+      { field: 'voice.humor', before: 'light', after: 'none' },
+    ]);
+    assert.deepEqual(diffIdentity(before, before), []);
+  });
+
+  test('an approved write pins the agent and version, and a stale write changes nothing', async () => {
+    const calls: unknown[][] = [];
+    const pool = {
+      query: async (_sql: string, args: unknown[]) => {
+        calls.push(args);
+        return { rows: [] };
+      },
+    } as unknown as Pool;
+    const identity = createIdentityService({ pool, agentId: 'test-agent' });
+    await assert.rejects(
+      identity.applyApproved(identitySeed, 0, 'test-owner'),
+      /expected identity version/,
+    );
+    await assert.rejects(
+      identity.applyApproved({ ...identitySeed, extra: true }, 1, 'test-owner'),
+      /Identity document/,
+    );
+    assert.equal(calls.length, 0);
+    assert.equal(await identity.applyApproved(identitySeed, 4, 'test-owner'), null);
+    assert.deepEqual(calls[0]?.slice(0, 2), ['test-agent', 4]);
+    assert.equal(calls[0]?.[4], 'test-owner');
   });
 });
