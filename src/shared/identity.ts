@@ -134,7 +134,7 @@ function leaves(value: Record<string, unknown>, prefix: string): Array<[string, 
     const path = prefix ? `${prefix}.${key}` : key;
     if (item && typeof item === 'object' && !Array.isArray(item))
       return leaves(item as Record<string, unknown>, path);
-    return [[path, Array.isArray(item) ? item.join('; ') : String(item)] as [string, string]];
+    return [[path, Array.isArray(item) ? JSON.stringify(item) : String(item)] as [string, string]];
   });
 }
 

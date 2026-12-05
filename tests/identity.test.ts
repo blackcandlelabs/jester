@@ -142,12 +142,27 @@ describe('identity proposals', () => {
     assert.deepEqual(diffIdentity(before, before), []);
   });
 
+  test('list changes stay visible through reordering and splitting', () => {
+    const before = parseIdentity({ ...clone(identitySeed), values: ['dry; warm'] });
+    const split = parseIdentity({ ...clone(identitySeed), values: ['dry', 'warm'] });
+    const reordered = parseIdentity({ ...clone(identitySeed), values: ['warm', 'dry'] });
+    assert.deepEqual(diffIdentity(before, split), [
+      { field: 'values', before: '["dry; warm"]', after: '["dry","warm"]' },
+    ]);
+    assert.deepEqual(diffIdentity(split, reordered), [
+      { field: 'values', before: '["dry","warm"]', after: '["warm","dry"]' },
+    ]);
+  });
+
   test('an approved write pins the agent and version, and a stale write changes nothing', async () => {
     const calls: unknown[][] = [];
+    const statements: string[] = [];
+    let result: { rows: Array<{ version: string; etag: string }> } = { rows: [] };
     const pool = {
-      query: async (_sql: string, args: unknown[]) => {
+      query: async (sql: string, args: unknown[]) => {
+        statements.push(sql);
         calls.push(args);
-        return { rows: [] };
+        return result;
       },
     } as unknown as Pool;
     const identity = createIdentityService({ pool, agentId: 'test-agent' });
@@ -163,5 +178,12 @@ describe('identity proposals', () => {
     assert.equal(await identity.applyApproved(identitySeed, 4, 'test-owner'), null);
     assert.deepEqual(calls[0]?.slice(0, 2), ['test-agent', 4]);
     assert.equal(calls[0]?.[4], 'test-owner');
+    assert.match(statements[0] ?? '', /WHERE agent_id = \$1 AND version = \$2/);
+    assert.match(statements[0] ?? '', /version = version \+ 1/);
+    result = { rows: [{ version: '5', etag: 'sha256:abc' }] };
+    assert.deepEqual(await identity.applyApproved(identitySeed, 4, 'test-owner'), {
+      version: 5,
+      etag: 'sha256:abc',
+    });
   });
 });
