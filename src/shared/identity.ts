@@ -127,6 +127,25 @@ export function renderIdentity(
   return prefix + suffix;
 }
 
+export type IdentityChange = { field: string; before: string; after: string };
+
+function leaves(value: Record<string, unknown>, prefix: string): Array<[string, string]> {
+  return Object.entries(value).flatMap(([key, item]) => {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (item && typeof item === 'object' && !Array.isArray(item))
+      return leaves(item as Record<string, unknown>, path);
+    return [[path, Array.isArray(item) ? JSON.stringify(item) : String(item)] as [string, string]];
+  });
+}
+
+/** Field-level diff for the owner-facing approval card. Order follows the document. */
+export function diffIdentity(before: IdentityDocument, after: IdentityDocument): IdentityChange[] {
+  const previous = new Map(leaves(before, ''));
+  return leaves(after, '')
+    .filter(([field, value]) => previous.get(field) !== value)
+    .map(([field, value]) => ({ field, before: previous.get(field) ?? '', after: value }));
+}
+
 export type IdentityView = {
   agentId: string;
   version: number;

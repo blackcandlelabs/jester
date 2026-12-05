@@ -130,11 +130,33 @@ export function createIdentityService({ pool, agentId }: { pool: Pool; agentId: 
     };
   }
 
+  // A stale or replayed proposal cannot update the row or append a revision.
+  async function applyApproved(input: unknown, expectedVersion: number, actor: string) {
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1)
+      throw new Error('Invalid expected identity version.');
+    const document = parseIdentity(input);
+    const etag = etagOf(document);
+    const result = await pool.query<{ version: string; etag: string }>(
+      `WITH updated AS (
+         UPDATE agent_identities
+         SET version = version + 1, etag = $3, document = $4, source = 'owner', updated_at = now()
+         WHERE agent_id = $1 AND version = $2 AND schema_version = 1
+         RETURNING agent_id, version, etag, document
+       )
+       INSERT INTO agent_identity_revisions (agent_id, version, etag, document, source, actor)
+       SELECT agent_id, version, etag, document, 'owner', $5 FROM updated
+       RETURNING version, etag`,
+      [agentId, expectedVersion, etag, JSON.stringify(document), actor],
+    );
+    const row = result.rows[0];
+    return row ? { version: Number(row.version), etag: row.etag } : null;
+  }
+
   function registerRoutes(app: FastifyInstance) {
     app.get('/api/identity', view);
   }
 
-  return { initialize, read, context, view, registerRoutes };
+  return { initialize, read, context, view, applyApproved, registerRoutes };
 }
 
 export type IdentityService = ReturnType<typeof createIdentityService>;
